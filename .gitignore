@@ -1,0 +1,17 @@
+.plan/
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+dist/
+coverage/
+bin/
+*.log
+*.pem
+*.key
+*.dump
+*.sql.gz
+.local/
+playwright-report/
+test-results/
