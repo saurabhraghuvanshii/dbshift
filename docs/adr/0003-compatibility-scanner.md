@@ -1,6 +1,6 @@
 # ADR 0003: Compatibility scanner
 
-Status: proposed, awaiting owner review of Phase 03. Date: 2026-12-25.
+Status: accepted with Phase 03. Date: 2026-12-25.
 
 ## Decisions
 

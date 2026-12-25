@@ -1,7 +1,7 @@
-import type { Migration } from "@/lib/types";
+import type { Plan } from "@/lib/types";
 
 /** The compatibility result of a plan, never shown as more than it is. */
-export function Verdict({ migration }: { migration: Migration }) {
+export function Verdict({ migration }: { migration: Plan }) {
   if (!migration.report) {
     return <span className="text-secondary">Not checked</span>;
   }

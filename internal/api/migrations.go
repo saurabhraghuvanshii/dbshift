@@ -5,13 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
 	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
+	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 )
 
 // preflightTimeout stays below the console proxy's 30-second limit.
@@ -38,7 +38,15 @@ func (s *Server) respondWithMigration(w http.ResponseWriter, r *http.Request, st
 		s.storeError(w, "read migration", err)
 		return
 	}
-	writeJSON(w, status, migration)
+	run, err := s.store.LatestRun(r.Context(), id)
+	if err != nil {
+		s.storeError(w, "read run", err)
+		return
+	}
+	writeJSON(w, status, struct {
+		metadata.Plan
+		Run *metadata.Run `json:"run"`
+	}{migration, run})
 }
 
 type planBody struct {
@@ -112,30 +120,6 @@ func (s *Server) deleteMigration(w http.ResponseWriter, r *http.Request, who aut
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// scanned is one side of a scan.
-type scanned struct {
-	connection metadata.Connection
-	inventory  *postgres.Inventory
-	err        error
-}
-
-func (s *Server) scan(ctx context.Context, connectionID string) (out scanned) {
-	// Read the version before the settings. If the connection changes in
-	// between, the report is marked stale rather than wrongly current.
-	if out.connection, out.err = s.store.Connection(ctx, connectionID); out.err != nil {
-		return out
-	}
-	params, err := s.store.ConnectionParams(ctx, connectionID)
-	if err != nil {
-		out.err = err
-		return out
-	}
-	if out.inventory, out.err = postgres.TakeInventory(ctx, s.policy, params); out.err == nil {
-		out.err = s.refuseOwnDatabase(ctx, &out.inventory.Discovery)
-	}
-	return out
-}
-
 func (s *Server) runPreflight(w http.ResponseWriter, r *http.Request, who auth.Principal) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -154,37 +138,21 @@ func (s *Server) runPreflight(w http.ResponseWriter, r *http.Request, who auth.P
 	ctx, cancel := context.WithTimeout(r.Context(), preflightTimeout)
 	defer cancel()
 
-	var source, target scanned
-	var wg sync.WaitGroup
-	wg.Go(func() { source = s.scan(ctx, migration.SourceID) })
-	wg.Go(func() { target = s.scan(ctx, migration.TargetID) })
-	wg.Wait()
-
-	for _, side := range []struct {
-		name string
-		scanned
-	}{{"source", source}, {"target", target}} {
-		var problem *postgres.Problem
-		switch {
-		case errors.As(side.err, &problem):
-			s.audit(r.Context(), metadata.Entry{
-				Actor: who, Action: "migration.preflight", Target: "migration:" + id, Outcome: metadata.Failed,
-				Detail: map[string]any{"code": problem.Code, "server": side.name},
-			})
-			writeError(w, http.StatusUnprocessableEntity, problem.Code, "The "+side.name+" could not be checked. "+problem.Message)
-			return
-		case side.err != nil:
-			s.storeError(w, "scan "+side.name, side.err)
-			return
-		case side.connection.Purpose != side.name:
-			s.storeError(w, "scan "+side.name, metadata.ErrWrongPurpose)
-			return
-		}
+	found, err := s.scanner.Check(ctx, migration)
+	var server *scan.ServerError
+	if errors.As(err, &server) {
+		s.audit(r.Context(), metadata.Entry{
+			Actor: who, Action: "migration.preflight", Target: "migration:" + id, Outcome: metadata.Failed,
+			Detail: map[string]any{"code": server.Problem.Code, "server": server.Server},
+		})
+		writeError(w, http.StatusUnprocessableEntity, server.Problem.Code, server.Message())
+		return
 	}
-
-	report := preflight.Evaluate(preflight.Plan{Strategy: migration.Strategy, Databases: migration.Databases},
-		source.inventory, target.inventory)
-	err = s.store.SaveReport(r.Context(), who, id, report, source.connection.UpdatedAt, target.connection.UpdatedAt)
+	if err != nil {
+		s.storeError(w, "scan servers", err)
+		return
+	}
+	err = s.store.SaveReport(r.Context(), who, id, found.Report, found.Source.UpdatedAt, found.Target.UpdatedAt)
 	if err != nil {
 		s.storeError(w, "save report", err)
 		return

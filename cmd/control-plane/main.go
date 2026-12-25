@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +21,9 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/health"
 	"github.com/saurabhraghuvanshii/dbshift/internal/httpserver"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
+	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
 )
 
 const usage = "usage: control-plane <serve|migrate|version>"
@@ -82,7 +85,8 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	apiConfig.Log, apiConfig.Store = log, metadata.NewStore(pool, box)
+	store := metadata.NewStore(pool, box)
+	apiConfig.Log, apiConfig.Store, apiConfig.Stopping = log, store, ctx.Done()
 	apiHandler, err := api.Handler(apiConfig)
 	if err != nil {
 		return fmt.Errorf("api: %w", err)
@@ -92,6 +96,17 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	mux.Handle("/healthz", healthHandler)
 	mux.Handle("/readyz", healthHandler)
 	mux.Handle("/", apiHandler)
+
+	// The workers stop with the server, whether it is told to or fails.
+	workCtx, stopWork := context.WithCancel(ctx)
+	var working sync.WaitGroup
+	working.Go(func() {
+		worker.New(worker.Config{
+			Log: log, Store: store, Steps: worker.AvailableSteps(scan.Scanner{Store: store, Policy: apiConfig.Policy}),
+		}).Run(workCtx)
+	})
+	defer working.Wait()
+	defer stopWork()
 	return httpserver.Run(ctx, addr, mux, log)
 }
 

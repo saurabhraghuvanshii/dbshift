@@ -2,7 +2,7 @@
 
 Self-hosted database migration, gateway and reliability laboratory.
 
-**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration and check whether it can work. DBShift cannot migrate a database or route traffic yet.
+**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, and practise it with a dry run. DBShift cannot migrate a database or route traffic yet.
 
 ## Run it locally
 
@@ -24,4 +24,5 @@ To have something to connect to, run `make lab-up`. It starts two disposable Pos
 - [Development guide](docs/development.md): layout, settings, tests and troubleshooting
 - [Access and security](docs/security.md): roles, tokens, allowed destinations and the API
 - [Compatibility checks](docs/compatibility.md): what is checked, and what is not
+- [Migration runs](docs/runs.md): dry runs, approvals, interruptions and live events
 - [Architecture decisions](docs/adr)

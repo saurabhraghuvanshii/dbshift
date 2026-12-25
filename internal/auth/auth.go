@@ -29,19 +29,33 @@ const (
 	WriteConnections Permission = "connections:write"
 	ReadMigrations   Permission = "migrations:read"
 	WriteMigrations  Permission = "migrations:write"
-	ReadAudit        Permission = "audit:read"
-	ManageAccess     Permission = "access:manage"
+	// ApproveMigrations must never be given to a role that tokens can hold.
+	ApproveMigrations Permission = "migrations:approve"
+	ReadAudit         Permission = "audit:read"
+	ManageAccess      Permission = "access:manage"
 )
 
 var granted = map[Role][]Permission{
 	Viewer:   {ReadConnections, ReadMigrations},
 	Operator: {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations},
-	Approver: {ReadConnections, ReadMigrations, ReadAudit},
-	Admin:    {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ReadAudit, ManageAccess},
+	Approver: {ReadConnections, ReadMigrations, ApproveMigrations, ReadAudit},
+	Admin:    {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ApproveMigrations, ReadAudit, ManageAccess},
 }
 
 // Permissions lists what a role may do.
 func (r Role) Permissions() []Permission { return slices.Clone(granted[r]) }
+
+// RolesWith lists the roles that hold a permission, sorted by name.
+func RolesWith(permission Permission) []string {
+	var roles []string
+	for role, permissions := range granted {
+		if slices.Contains(permissions, permission) {
+			roles = append(roles, string(role))
+		}
+	}
+	slices.Sort(roles)
+	return roles
+}
 
 // Valid reports whether r can be assigned to a user.
 func (r Role) Valid() bool { return granted[r] != nil }

@@ -9,16 +9,17 @@ import {
   RowHeader,
   Table,
 } from "@/components/ui";
+import { RunState } from "@/components/run-state";
 import { Verdict } from "@/components/verdict";
 import { currentUser, load } from "@/lib/api";
-import type { Migration } from "@/lib/types";
+import type { Plan } from "@/lib/types";
 
 export const metadata: Metadata = { title: "Migrations" };
 
 export default async function MigrationsPage() {
   const [user, result] = await Promise.all([
     currentUser(),
-    load<{ migrations: Migration[] }>("/v1/migrations"),
+    load<{ migrations: Plan[] }>("/v1/migrations"),
   ]);
   const canWrite =
     user.state === "ok" && user.data.permissions.includes("migrations:write");
@@ -32,7 +33,8 @@ export default async function MigrationsPage() {
         )}
       </PageHeader>
       <p className="text-secondary mt-1 text-sm">
-        DBShift can check a plan for problems, but cannot run one yet.
+        DBShift can check a plan and practise it with a dry run, but cannot move
+        data yet.
       </p>
       {result.state !== "ok" ? (
         <NotLoaded state={result.state} />
@@ -41,7 +43,7 @@ export default async function MigrationsPage() {
       ) : (
         <Table
           label="Migrations"
-          columns={["Name", "From", "To", "Strategy", "Compatibility"]}
+          columns={["Name", "From", "To", "Strategy", "Compatibility", "Run"]}
         >
           {result.data.migrations.map((migration) => (
             <tr key={migration.id}>
@@ -58,6 +60,9 @@ export default async function MigrationsPage() {
               <Cell>{migration.strategy}</Cell>
               <Cell>
                 <Verdict migration={migration} />
+              </Cell>
+              <Cell>
+                <RunState state={migration.run_state} />
               </Cell>
             </tr>
           ))}

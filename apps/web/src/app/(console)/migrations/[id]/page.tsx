@@ -6,6 +6,8 @@ import { currentUser, load } from "@/lib/api";
 import { formatBytes, formatTime } from "@/lib/format";
 import type { Check, Migration, Report } from "@/lib/types";
 import { MigrationActions } from "./actions";
+import { LiveUpdates } from "./live-updates";
+import { RunSection } from "./run";
 
 export const metadata: Metadata = { title: "Migration" };
 
@@ -128,14 +130,15 @@ export default async function MigrationPage({
     );
   }
   const migration = result.data;
-  const { report } = migration;
+  const { report, run } = migration;
+  const permissions = user.state === "ok" ? user.data.permissions : [];
   return (
     <>
+      <LiveUpdates id={migration.id} after={run?.events.at(-1)?.id ?? 0} />
       <PageHeader title={migration.name}>
-        {user.state === "ok" &&
-          user.data.permissions.includes("migrations:write") && (
-            <MigrationActions id={migration.id} name={migration.name} />
-          )}
+        {permissions.includes("migrations:write") && (
+          <MigrationActions id={migration.id} name={migration.name} />
+        )}
       </PageHeader>
       <p className="text-secondary mt-1 text-sm">
         {migration.strategy === "physical" ? "Physical" : "Logical"} replication
@@ -156,7 +159,7 @@ export default async function MigrationPage({
         {report && ` (${report.target_version})`}
       </p>
       <Panel>
-        <p className="text-base" role="status">
+        <p className="text-base" role="status" aria-label="Compatibility">
           <Verdict migration={migration} />
         </p>
         <p className="text-secondary mt-2">
@@ -175,6 +178,7 @@ export default async function MigrationPage({
           </p>
         )}
       </Panel>
+      <RunSection migration={migration} permissions={permissions} />
       {report && <Results report={report} />}
     </>
   );

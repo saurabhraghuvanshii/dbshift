@@ -8,6 +8,7 @@ import (
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
+	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
 // PlanInput is a new migration plan.
@@ -34,12 +35,15 @@ type Plan struct {
 	ReportedAt *time.Time         `json:"reported_at"`
 	// ReportStale means a connection changed after the report was made.
 	ReportStale bool `json:"report_stale"`
+	// RunState is where the latest run is, or empty if there is none.
+	RunState workflow.State `json:"run_state"`
 }
 
 const selectMigrations = `
 	SELECT m.id::text, m.name, m.strategy, m.source_id::text, s.name, m.target_id::text, t.name, m.databases,
 	       m.created_at, r.report, r.created_at,
-	       coalesce(r.source_updated_at <> s.updated_at OR r.target_updated_at <> t.updated_at, false)
+	       coalesce(r.source_updated_at <> s.updated_at OR r.target_updated_at <> t.updated_at, false),
+	       coalesce((SELECT state FROM dbshift.runs WHERE migration_id = m.id ORDER BY created_at DESC, id LIMIT 1), '')
 	FROM dbshift.migrations m
 	JOIN dbshift.connections s ON s.id = m.source_id
 	JOIN dbshift.connections t ON t.id = m.target_id
@@ -70,17 +74,10 @@ func (s *Store) CreateMigration(ctx context.Context, actor auth.Principal, in Pl
 		"name": in.Name, "strategy": in.Strategy, "source_id": in.SourceID, "target_id": in.TargetID, "databases": in.Databases,
 	}}
 	err := s.change(ctx, &entry, func(tx pgx.Tx) error {
-		var source, target string
-		err := tx.QueryRow(ctx, `
-			SELECT s.purpose, t.purpose FROM dbshift.connections s, dbshift.connections t
-			WHERE s.id = $1 AND t.id = $2 FOR SHARE`, in.SourceID, in.TargetID).Scan(&source, &target)
-		if err != nil {
+		if err := checkPurposes(ctx, tx, in.SourceID, in.TargetID); err != nil {
 			return err
 		}
-		if source != "source" || target != "target" {
-			return ErrWrongPurpose
-		}
-		err = tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 			INSERT INTO dbshift.migrations (name, strategy, source_id, target_id, databases)
 			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
 			in.Name, in.Strategy, in.SourceID, in.TargetID, in.Databases).Scan(&id)
@@ -88,6 +85,19 @@ func (s *Store) CreateMigration(ctx context.Context, actor auth.Principal, in Pl
 		return err
 	})
 	return id, translate(err)
+}
+
+// checkPurposes makes sure that a plan has a source and a target, and locks
+// both connections against changes until tx ends.
+func checkPurposes(ctx context.Context, tx pgx.Tx, sourceID, targetID string) error {
+	var source, target string
+	err := tx.QueryRow(ctx, `
+		SELECT s.purpose, t.purpose FROM dbshift.connections s, dbshift.connections t
+		WHERE s.id = $1 AND t.id = $2 FOR SHARE`, sourceID, targetID).Scan(&source, &target)
+	if err == nil && (source != "source" || target != "target") {
+		return ErrWrongPurpose
+	}
+	return err
 }
 
 // SaveReport stores a compatibility report together with the versions of the
@@ -109,12 +119,18 @@ func (s *Store) SaveReport(ctx context.Context, actor auth.Principal, id string,
 	}))
 }
 
-// DeleteMigration removes a plan and its reports. The audit log keeps the
-// verdicts.
+// DeleteMigration removes a plan with its reports and ended runs. The audit
+// log keeps their outcomes.
 func (s *Store) DeleteMigration(ctx context.Context, actor auth.Principal, id, reason string) error {
 	entry := Entry{Actor: actor, Action: "migration.delete", Target: "migration:" + id, Reason: reason}
 	return translate(s.change(ctx, &entry, func(tx pgx.Tx) error {
 		var name string
+		if _, err := tx.Exec(ctx, "SELECT FROM dbshift.migrations WHERE id = $1 FOR UPDATE", id); err != nil {
+			return err
+		}
+		if err := refuseActiveRun(ctx, tx, "m.id = $1", id); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, "DELETE FROM dbshift.migrations WHERE id = $1 RETURNING name", id).Scan(&name)
 		entry.Detail = map[string]any{"name": name}
 		return err

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -31,6 +32,10 @@ import (
 var binDir string
 
 func TestMain(m *testing.M) {
+	if os.Getenv("DBSHIFT_CRASH_AT") != "" {
+		crashingWorker()
+		return
+	}
 	if os.Getenv("DBSHIFT_TEST_POSTGRES_URL") == "" {
 		fmt.Fprintln(os.Stderr, "DBSHIFT_TEST_POSTGRES_URL is not set; run scripts/test-integration.sh")
 		os.Exit(1)
@@ -50,11 +55,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+var databases atomic.Int64
+
 // newDatabase creates an empty database for one test and returns its URL.
 func newDatabase(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("DBSHIFT_TEST_POSTGRES_URL")
-	name := fmt.Sprintf("test_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("test_%d", databases.Add(1))
 	exec1(t, connect(t, admin), "CREATE DATABASE "+name)
 	u, err := url.Parse(admin)
 	if err != nil {

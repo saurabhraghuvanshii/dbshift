@@ -10,6 +10,9 @@
 | `internal/metadata`                                         | Metadata database access and SQL migrations                |
 | `internal/postgres`                                         | Reads facts from source and target servers                 |
 | `internal/preflight`                                        | Compatibility rules; makes no connections itself           |
+| `internal/scan`                                             | Reads both servers of a plan and applies the rules         |
+| `internal/workflow`                                         | States of a run and the rules between them; no I/O         |
+| `internal/worker`                                           | Carries out runs; recovers interrupted ones                |
 | `internal/destination`, `internal/secret`                   | Destination allowlist; encryption of stored passwords      |
 | `internal/health`, `internal/httpserver`, `internal/config` | Shared service code                                        |
 | `apps/web`                                                  | Next.js console                                            |

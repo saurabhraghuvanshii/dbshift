@@ -10,6 +10,8 @@ People sign in through your OpenID Connect provider. DBShift decides what they m
 | Add, change, check and delete connections |        | ✓        |          | ✓     |
 | See migration plans and reports           | ✓      | ✓        | ✓        | ✓     |
 | Create, check and delete migration plans  |        | ✓        |          | ✓     |
+| Start, abort and resume runs              |        | ✓        |          | ✓     |
+| Approve runs                              |        |          | ✓        | ✓     |
 | Read and export the audit log             |        |          | ✓        | ✓     |
 | Manage roles and API tokens               |        |          |          | ✓     |
 
@@ -39,6 +41,8 @@ Admins create tokens in Settings. A token is a viewer or an operator, lasts at m
 ```sh
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/v1/connections
 ```
+
+Commands on runs also need an `Idempotency-Key` header. See [Migration runs](runs.md).
 
 ## Where DBShift may connect
 

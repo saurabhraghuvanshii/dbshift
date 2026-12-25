@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -118,7 +117,7 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request, who auth.Princ
 	}
 	found, err := postgres.Discover(r.Context(), s.policy, params)
 	if err == nil {
-		err = s.refuseOwnDatabase(r.Context(), found)
+		err = s.scanner.RefuseOwnDatabase(r.Context(), found)
 	}
 	if err == nil {
 		return found, true
@@ -138,22 +137,6 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request, who auth.Princ
 	})
 	writeError(w, http.StatusUnprocessableEntity, problem.Code, problem.Message)
 	return nil, false
-}
-
-// refuseOwnDatabase compares server identities rather than addresses, so an
-// alias or tunnel to the metadata server is caught too.
-func (s *Server) refuseOwnDatabase(ctx context.Context, found *postgres.Discovery) error {
-	own, err := s.store.SystemIdentifier(ctx)
-	if err != nil {
-		return err
-	}
-	if found.SystemIdentifier == own {
-		return &postgres.Problem{
-			Code: "own_database", Message: "This server holds DBShift's own data, so it cannot be a source or target.",
-			Err: errors.New("system identifier matches the metadata server"),
-		}
-	}
-	return nil
 }
 
 func (s *Server) createConnection(w http.ResponseWriter, r *http.Request, who auth.Principal) {

@@ -10,7 +10,7 @@ export const roles: readonly { value: Role; title: string; can: string }[] = [
   {
     value: "approver",
     title: "Approver",
-    can: "See connections, migrations and the audit log",
+    can: "See and approve migrations, and see the audit log",
   },
   { value: "admin", title: "Admin", can: "Everything, including access" },
 ];
@@ -20,6 +20,7 @@ export type Permission =
   | "connections:write"
   | "migrations:read"
   | "migrations:write"
+  | "migrations:approve"
   | "audit:read"
   | "access:manage";
 
@@ -126,7 +127,7 @@ export type Report = {
   checks: Check[];
 };
 
-export type Migration = {
+export type Plan = {
   id: string;
   name: string;
   strategy: "physical" | "logical";
@@ -139,4 +140,68 @@ export type Migration = {
   report: Report | null;
   reported_at: string | null;
   report_stale: boolean;
+  /** Where the latest run is, or "" if the plan was never started. */
+  run_state: RunStateName | "";
+};
+
+/** One plan, with details that lists leave out. */
+export type Migration = Plan & { run: Run | null };
+
+export type RunStateName =
+  | "PREFLIGHT"
+  | "BOOTSTRAP"
+  | "SYNCING"
+  | "READY"
+  | "FENCING"
+  | "FINAL_VALIDATION"
+  | "PROMOTING"
+  | "ROUTING"
+  | "VERIFYING"
+  | "COMPLETED"
+  | "FAILED"
+  | "ABORTED"
+  | "NEEDS_INTERVENTION";
+
+export type Gate = "" | "bootstrap" | "cutover";
+
+export type PlannedServer = {
+  name: string;
+  host: string;
+  port: number;
+  version: string;
+  system_identifier: string;
+};
+
+export type Run = {
+  id: string;
+  mode: "dry_run" | "live";
+  state: RunStateName;
+  resume_state: RunStateName | "";
+  subject: {
+    source: PlannedServer;
+    target: PlannedServer;
+    databases: string[];
+  } | null;
+  plan_hash: string;
+  needs_approval: Gate;
+  abort_requested: boolean;
+  last_error: string;
+  next_attempt_at: string;
+  created_at: string;
+  finished_at: string | null;
+  can_abort: boolean;
+  steps: {
+    state: RunStateName;
+    attempts: number;
+    detail: string;
+    started_at: string;
+    done_at: string | null;
+  }[];
+  events: {
+    id: number;
+    kind: string;
+    state: RunStateName;
+    message: string;
+    created_at: string;
+  }[];
 };

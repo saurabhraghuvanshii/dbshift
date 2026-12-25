@@ -59,10 +59,10 @@ export default async function OverviewPage() {
         <p className="border-line bg-panel text-secondary mt-3 rounded-lg border p-4 text-sm">
           You can{" "}
           <Link href="/migrations" className="underline">
-            plan a migration and check it
+            plan a migration, check it and practise it
           </Link>
-          , but not run one yet. Writer authority, lag and activity will appear
-          here once they can be measured.
+          , but not move data yet. Writer authority, lag and activity will
+          appear here once they can be measured.
         </p>
       </section>
     </>

@@ -7,11 +7,14 @@ export async function send<T = undefined>(
   method: "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
+  headers?: Record<string, string>,
 ): Promise<Sent<T>> {
   try {
     const response = await fetch(path, {
       method,
-      headers: body ? { "Content-Type": "application/json" } : {},
+      headers: body
+        ? { "Content-Type": "application/json", ...headers }
+        : headers,
       body: body ? JSON.stringify(body) : undefined,
     });
     if (response.status === 204) return { ok: true, data: undefined as T };
