@@ -1,0 +1,9 @@
+.plan/
+.next/
+bin/
+playwright-report/
+test-results/
+pnpm-lock.yaml
+next-env.d.ts
+AGENTS.md
+agent.md

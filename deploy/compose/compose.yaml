@@ -1,0 +1,29 @@
+# Local lab only. Holds DBShift's own metadata, never a database being migrated.
+name: dbshift
+
+services:
+  metadata:
+    image: postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: dbshift
+      POSTGRES_DB: dbshift
+      POSTGRES_PASSWORD: ${DBSHIFT_METADATA_PASSWORD:?run make bootstrap to create .env}
+      # initdb would otherwise trust every connection made inside the container.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    ports:
+      - 127.0.0.1:${DBSHIFT_METADATA_PORT:-55432}:5432
+    volumes:
+      - metadata:/var/lib/postgresql
+    healthcheck:
+      # TCP, because the image's setup phase listens only on the socket.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, dbshift, -d, dbshift]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 200
+
+volumes:
+  metadata:

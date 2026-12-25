@@ -1,0 +1,12 @@
+# Source this file: loads .env and derives the settings the services need.
+if [[ ! -f .env ]]; then
+  echo "No .env file. Run: make bootstrap" >&2
+  exit 1
+fi
+set -a
+# shellcheck disable=SC1091
+source .env
+DBSHIFT_METADATA_URL="postgres://dbshift:${DBSHIFT_METADATA_PASSWORD}@127.0.0.1:${DBSHIFT_METADATA_PORT}/dbshift?sslmode=disable"
+DBSHIFT_CONTROL_PLANE_URL="http://${DBSHIFT_CONTROL_PLANE_ADDR}"
+DBSHIFT_GATEWAY_ADMIN_URL="http://${DBSHIFT_GATEWAY_ADMIN_ADDR}"
+set +a
