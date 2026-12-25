@@ -22,6 +22,10 @@ type ConnectionInput struct {
 	Password secret.Value
 	TLSMode  string
 	CACert   string
+	// AgentAddress is where a target's agent listens. ReplicationAddress is
+	// how a target reaches a source, if not at Host and Port.
+	AgentAddress       string
+	ReplicationAddress string
 }
 
 // Params returns the settings used to connect.
@@ -36,29 +40,32 @@ func (in ConnectionInput) auditDetail() map[string]any {
 	return map[string]any{
 		"name": in.Name, "purpose": in.Purpose, "host": in.Host, "port": in.Port,
 		"database": in.Database, "username": in.Username, "tls_mode": in.TLSMode,
+		"agent_address": in.AgentAddress, "replication_address": in.ReplicationAddress,
 	}
 }
 
 // Connection is a registered server. It has no password field on purpose.
 type Connection struct {
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Purpose      string             `json:"purpose"`
-	Adapter      string             `json:"adapter"`
-	Host         string             `json:"host"`
-	Port         int                `json:"port"`
-	Database     string             `json:"database"`
-	Username     string             `json:"username"`
-	TLSMode      string             `json:"tls_mode"`
-	CACert       string             `json:"ca_cert"`
-	Discovery    postgres.Discovery `json:"discovery"`
-	DiscoveredAt time.Time          `json:"discovered_at"`
-	UpdatedAt    time.Time          `json:"updated_at"`
+	ID                 string             `json:"id"`
+	Name               string             `json:"name"`
+	Purpose            string             `json:"purpose"`
+	Adapter            string             `json:"adapter"`
+	Host               string             `json:"host"`
+	Port               int                `json:"port"`
+	Database           string             `json:"database"`
+	Username           string             `json:"username"`
+	TLSMode            string             `json:"tls_mode"`
+	CACert             string             `json:"ca_cert"`
+	AgentAddress       string             `json:"agent_address"`
+	ReplicationAddress string             `json:"replication_address"`
+	Discovery          postgres.Discovery `json:"discovery"`
+	DiscoveredAt       time.Time          `json:"discovered_at"`
+	UpdatedAt          time.Time          `json:"updated_at"`
 }
 
 const selectConnections = `
 	SELECT id::text, name, purpose, adapter, host, port, database, username, tls_mode, ca_cert,
-	       discovery, discovered_at, updated_at
+	       agent_address, replication_address, discovery, discovered_at, updated_at
 	FROM dbshift.connections `
 
 // Connections lists registered servers by name.
@@ -110,10 +117,11 @@ func (s *Store) CreateConnection(ctx context.Context, actor auth.Principal, in C
 		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO dbshift.connections
-				(name, purpose, adapter, host, port, database, username, tls_mode, ca_cert, secret_id, discovery)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
+				(name, purpose, adapter, host, port, database, username, tls_mode, ca_cert, secret_id, discovery,
+				 agent_address, replication_address)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id::text`,
 			in.Name, in.Purpose, postgres.AdapterName, in.Host, in.Port, in.Database, in.Username,
-			in.TLSMode, in.CACert, secretID, found).Scan(&id)
+			in.TLSMode, in.CACert, secretID, found, in.AgentAddress, in.ReplicationAddress).Scan(&id)
 		entry.Target = "connection:" + id
 		return err
 	})
@@ -139,10 +147,10 @@ func (s *Store) ReplaceConnection(ctx context.Context, actor auth.Principal, id 
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE dbshift.connections SET name = $2, purpose = $3, host = $4, port = $5, database = $6,
-				username = $7, tls_mode = $8, ca_cert = $9, secret_id = $10, discovery = $11,
+				username = $7, tls_mode = $8, ca_cert = $9, secret_id = $10, discovery = $11, agent_address = $12, replication_address = $13,
 				discovered_at = now(), updated_at = now()
 			WHERE id = $1`, id, in.Name, in.Purpose, in.Host, in.Port, in.Database, in.Username,
-			in.TLSMode, in.CACert, newSecret, found); err != nil {
+			in.TLSMode, in.CACert, newSecret, found, in.AgentAddress, in.ReplicationAddress); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, "DELETE FROM dbshift.secrets WHERE id = $1", oldSecret)

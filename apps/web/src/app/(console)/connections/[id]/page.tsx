@@ -38,6 +38,9 @@ export default async function ConnectionPage({
   const facts: [string, string | number][] = [
     ["Purpose", connection.purpose],
     ["Address", `${connection.host}:${connection.port}`],
+    connection.purpose === "source"
+      ? ["Replication address", connection.replication_address || "Same"]
+      : ["Agent address", connection.agent_address || "None"],
     ["Database", connection.database],
     ["Username", connection.username],
     ["PostgreSQL version", found.version],

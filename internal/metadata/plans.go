@@ -37,13 +37,16 @@ type Plan struct {
 	ReportStale bool `json:"report_stale"`
 	// RunState is where the latest run is, or empty if there is none.
 	RunState workflow.State `json:"run_state"`
+	// Replicating means that a live run is in progress.
+	Replicating bool `json:"replicating"`
 }
 
 const selectMigrations = `
 	SELECT m.id::text, m.name, m.strategy, m.source_id::text, s.name, m.target_id::text, t.name, m.databases,
 	       m.created_at, r.report, r.created_at,
 	       coalesce(r.source_updated_at <> s.updated_at OR r.target_updated_at <> t.updated_at, false),
-	       coalesce((SELECT state FROM dbshift.runs WHERE migration_id = m.id ORDER BY created_at DESC, id LIMIT 1), '')
+	       coalesce((SELECT state FROM dbshift.runs WHERE migration_id = m.id ORDER BY created_at DESC, id LIMIT 1), ''),
+	       EXISTS (SELECT FROM dbshift.runs WHERE migration_id = m.id AND mode = 'live' AND finished_at IS NULL)
 	FROM dbshift.migrations m
 	JOIN dbshift.connections s ON s.id = m.source_id
 	JOIN dbshift.connections t ON t.id = m.target_id

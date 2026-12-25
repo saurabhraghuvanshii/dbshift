@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ReplicationSection } from "@/components/replication";
 import { NotLoaded, PageHeader, Panel, Section } from "@/components/ui";
 import { Verdict } from "@/components/verdict";
 import { currentUser, load } from "@/lib/api";
@@ -136,7 +137,7 @@ export default async function MigrationPage({
     <>
       <LiveUpdates id={migration.id} after={run?.events.at(-1)?.id ?? 0} />
       <PageHeader title={migration.name}>
-        {permissions.includes("migrations:write") && (
+        {permissions.includes("migrations:write") && !migration.replicating && (
           <MigrationActions id={migration.id} name={migration.name} />
         )}
       </PageHeader>
@@ -179,6 +180,7 @@ export default async function MigrationPage({
         )}
       </Panel>
       <RunSection migration={migration} permissions={permissions} />
+      {migration.replicating && <ReplicationSection id={migration.id} />}
       {report && <Results report={report} />}
     </>
   );

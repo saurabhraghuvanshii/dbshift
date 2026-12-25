@@ -84,6 +84,16 @@ type Plan struct {
 	Strategy Strategy
 	// Databases to move. Empty for a physical plan, which moves them all.
 	Databases []string
+	// Agent is what is known about the target's agent. Only physical plans
+	// need one.
+	Agent Agent
+}
+
+// Agent describes the program that would replace the target's data.
+type Agent struct {
+	Configured bool
+	Problem    string
+	FreeBytes  int64
 }
 
 type scan struct {
@@ -126,6 +136,7 @@ func Evaluate(plan Plan, source, target *postgres.Inventory) Report {
 		s.physicalTarget()
 		s.unloggedPhysical()
 		s.rewind()
+		s.agent()
 	} else {
 		s.logicalServers()
 		s.logicalTarget()
@@ -724,7 +735,37 @@ func (s *scan) capacity() Capacity {
 		c.DataBytes = &total
 		detail = fmt.Sprintf("The data takes %.1f MiB on the source, and WAL kept during the copy needs room too.", float64(total)/(1<<20))
 	}
+	if free := s.plan.Agent.FreeBytes; s.plan.Strategy == Physical && s.plan.Agent.Problem == "" && free > 0 && known {
+		s.targetSpace(total, free)
+		return c
+	}
 	s.warn("disk_space", "Check free disk space yourself", detail+" PostgreSQL does not report free disk space.",
 		"Confirm that the target can hold the data, and the source can hold extra WAL.")
 	return c
+}
+
+// targetSpace compares the target's free space, which its agent reports, with
+// the size of the data.
+func (s *scan) targetSpace(total, free int64) {
+	sizes := fmt.Sprintf("The data takes %.1f MiB, and the target has %.1f MiB free.", float64(total)/(1<<20), float64(free)/(1<<20))
+	// WAL written during the copy needs room too.
+	if free < total+total/5+1<<30 {
+		s.block("disk_space", "The target's disk is too small", sizes+" DBShift wants a fifth more than the data, plus 1 GiB for WAL.",
+			"Free up space on the target or use a larger disk.")
+		return
+	}
+	s.warn("disk_space", "Check free disk space on the source yourself", sizes+" PostgreSQL does not report the source's free space.",
+		"Confirm that the source can hold the WAL it writes during the copy.")
+}
+
+func (s *scan) agent() {
+	switch agent := s.plan.Agent; {
+	case !agent.Configured:
+		s.warn("agent", "The target has no agent", "DBShift can do a dry run, but cannot replace the target's data.",
+			"Install dbshift-agent on the target and add its address to the target connection.")
+	case agent.Problem != "":
+		s.block("agent", "The target's agent is not ready", agent.Problem, "Fix this on the target, then check again.")
+	default:
+		s.pass("agent", "The target's agent is ready", "")
+	}
 }

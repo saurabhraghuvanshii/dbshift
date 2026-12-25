@@ -87,6 +87,9 @@ type Config struct {
 	Log   *slog.Logger
 	Store *metadata.Store
 	Steps Steps
+	// Cleanup removes what an aborted run made. It may be called again after
+	// it succeeded.
+	Cleanup map[workflow.Mode]func(context.Context, Op) error
 
 	// The rest has defaults and is set only by tests.
 	Lease   time.Duration
@@ -201,7 +204,7 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	defer cancel()
 	switch {
 	case claim.AbortRequested:
-		err = e.Store.FinishAbort(record, claim.Lease)
+		err = e.abort(ctx, claim)
 	case claim.NeedsApproval != workflow.NoGate:
 		e.Hook("approved", claim.State)
 		err = e.Store.UseApproval(record, claim.Lease)
@@ -216,6 +219,53 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 		e.Hook("recorded", claim.State)
 	}
 	return true, err
+}
+
+func opFor(claim *metadata.Claim) Op {
+	return Op{
+		RunID: claim.RunID, MigrationID: claim.MigrationID, State: claim.State,
+		Key: claim.RunID + ":" + string(claim.State), Token: claim.Token,
+	}
+}
+
+func (e *Engine) abort(ctx context.Context, claim *metadata.Claim) error {
+	message := "Aborted"
+	if cleanup := e.Cleanup[claim.Mode]; cleanup != nil {
+		workCtx, stop := context.WithCancelCause(ctx)
+		var renewing sync.WaitGroup
+		renewing.Go(func() { e.renew(workCtx, stop, claim.Lease, true) })
+		err := cleanup(workCtx, opFor(claim))
+		why := context.Cause(workCtx)
+		stop(nil)
+		renewing.Wait()
+		if err != nil {
+			record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			problem := explain(err)
+			switch {
+			case errors.Is(why, errLeaseLost):
+				return metadata.ErrLeaseLost
+			case ctx.Err() != nil:
+				return e.Store.RetryAbort(record, claim.Lease, "DBShift was stopped.", 0)
+			case !claim.AbortForced:
+				e.Log.Warn("cannot clean up", "run", claim.RunID, "error", err)
+				return e.Store.RetryAbort(record, claim.Lease, problem, e.Backoff(3))
+			}
+			message = "Aborted without cleaning up: " + problem
+		}
+	}
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return e.Store.FinishAbort(record, claim.Lease, message)
+}
+
+// explain returns the part of an error that people may see.
+func explain(err error) string {
+	var failure *Failure
+	if errors.As(err, &failure) {
+		return failure.Message
+	}
+	return "Unexpected error. The control plane log has the details."
 }
 
 func (e *Engine) step(ctx context.Context, claim *metadata.Claim) error {
@@ -233,11 +283,8 @@ func (e *Engine) step(ctx context.Context, claim *metadata.Claim) error {
 
 	stepCtx, stop := context.WithCancelCause(ctx)
 	var renewing sync.WaitGroup
-	renewing.Go(func() { e.renew(stepCtx, stop, claim.Lease) })
-	op := Op{
-		RunID: claim.RunID, MigrationID: claim.MigrationID, State: claim.State,
-		Key: claim.RunID + ":" + string(claim.State), Token: claim.Token,
-	}
+	renewing.Go(func() { e.renew(stepCtx, stop, claim.Lease, false) })
+	op := opFor(claim)
 	finding, outcome, err := e.attempt(stepCtx, step, op, first, attempts)
 	why := context.Cause(stepCtx)
 	stop(nil)
@@ -255,17 +302,15 @@ func (e *Engine) step(ctx context.Context, claim *metadata.Claim) error {
 	case errors.Is(why, errLeaseLost):
 		return metadata.ErrLeaseLost
 	case errors.Is(why, errAbort):
-		return e.Store.FinishAbort(record, claim.Lease)
+		return e.Store.ReleaseRun(record, claim.Lease) // the next claim aborts it
 	case ctx.Err() != nil:
 		return e.Store.ReleaseRun(record, claim.Lease)
 	}
 
 	log.Warn("step failed", "attempt", attempts, "error", err)
-	message := "Unexpected error. The control plane log has the details."
-	if errors.As(err, &failure) {
-		message = failure.Message
-	}
-	if failures++; failures >= maxFailures || (failure != nil && failure.Permanent) {
+	message := explain(err)
+	permanent := errors.As(err, &failure) && failure.Permanent
+	if failures++; failures >= maxFailures || permanent {
 		return e.Store.GiveUp(record, claim.Lease, message)
 	}
 	return e.Store.RetryStep(record, claim.Lease, message, e.Backoff(failures))
@@ -293,7 +338,7 @@ func (e *Engine) attempt(ctx context.Context, step Step, op Op, first bool, atte
 
 // renew keeps the lease while a step runs, and interrupts the step when the
 // lease may be lost or an abort is requested.
-func (e *Engine) renew(ctx context.Context, stop context.CancelCauseFunc, lease metadata.Lease) {
+func (e *Engine) renew(ctx context.Context, stop context.CancelCauseFunc, lease metadata.Lease, aborting bool) {
 	renewed := time.Now()
 	for {
 		sleep(ctx, e.Lease/3)
@@ -310,7 +355,7 @@ func (e *Engine) renew(ctx context.Context, stop context.CancelCauseFunc, lease 
 		case errors.Is(err, metadata.ErrLeaseLost), err != nil && time.Since(renewed) > e.Lease*2/3:
 			stop(errLeaseLost)
 			return
-		case err == nil && abort:
+		case err == nil && abort && !aborting:
 			stop(errAbort)
 			return
 		case err == nil:

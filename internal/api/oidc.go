@@ -253,7 +253,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	}
 	body := map[string]any{"kind": who.Kind, "id": who.ID, "label": who.Label, "role": who.Role, "permissions": append([]auth.Permission{}, who.Role.Permissions()...)}
 	if who.Kind == auth.KindUser {
-		subject, err := s.store.Subject(r.Context(), who.ID)
+		subject, err := s.store.UserSubject(r.Context(), who.ID)
 		if err != nil {
 			s.storeError(w, "read user", err)
 			return

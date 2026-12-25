@@ -17,9 +17,11 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/physical"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 )
@@ -40,6 +42,7 @@ type Server struct {
 	requests    *limiters
 	discoveries *limiters
 	streams     streams
+	monitor     *physical.Monitor
 }
 
 // Config holds what the API needs.
@@ -47,6 +50,7 @@ type Config struct {
 	Log       *slog.Logger
 	Store     *metadata.Store
 	Policy    destination.Policy
+	Agents    *agent.Client
 	PublicURL *url.URL
 	OIDC      OIDCConfig
 	// Stopping closes when the process is about to end. Event streams, which
@@ -58,9 +62,10 @@ type Config struct {
 func Handler(cfg Config) (http.Handler, error) {
 	s := &Server{
 		log: cfg.Log, store: cfg.Store, policy: cfg.Policy, publicURL: cfg.PublicURL,
-		scanner: scan.Scanner{Store: cfg.Store, Policy: cfg.Policy}, stopping: cfg.Stopping,
+		scanner: scan.Scanner{Store: cfg.Store, Policy: cfg.Policy, Agents: cfg.Agents}, stopping: cfg.Stopping,
 		oidc:        newOIDCClient(cfg.OIDC, cfg.PublicURL),
 		signIns:     rate.NewLimiter(5, 30),
+		monitor:     physical.NewMonitor(),
 		requests:    &limiters{limit: 20, burst: 100},
 		discoveries: &limiters{limit: 0.5, burst: 10},
 	}
@@ -83,6 +88,7 @@ func Handler(cfg Config) (http.Handler, error) {
 	mux.Handle("GET /v1/migrations/{id}", s.allow(auth.ReadMigrations, s.getMigration))
 	mux.Handle("DELETE /v1/migrations/{id}", s.allow(auth.WriteMigrations, s.deleteMigration))
 	mux.Handle("POST /v1/migrations/{id}/preflight", s.allow(auth.WriteMigrations, s.runPreflight))
+	mux.Handle("GET /v1/migrations/{id}/replication", s.allow(auth.ReadMigrations, s.replication))
 	mux.Handle("GET /v1/migrations/{id}/events", s.allow(auth.ReadMigrations, s.streamEvents))
 	mux.Handle("POST /v1/migrations/{id}/start", s.allow(auth.WriteMigrations, s.command(s.startRun)))
 	mux.Handle("POST /v1/migrations/{id}/approve", s.allow(auth.ApproveMigrations, s.command(s.approveRun)))
@@ -261,6 +267,8 @@ func (s *Server) storeError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusConflict, "wrong_purpose", "A plan needs one source connection and one target connection.")
 	case errors.Is(err, metadata.ErrRunActive):
 		writeError(w, http.StatusConflict, "run_active", "A run is in progress. Wait until it ends, or abort it.")
+	case errors.Is(err, metadata.ErrTargetBusy):
+		writeError(w, http.StatusConflict, "target_busy", "Another migration is replacing this target. Wait until it ends, or abort it.")
 	case errors.Is(err, metadata.ErrNoRun):
 		writeError(w, http.StatusConflict, "no_run", "This plan has no run in progress.")
 	case errors.Is(err, metadata.ErrWrongState):

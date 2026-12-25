@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/api"
 	"github.com/saurabhraghuvanshii/dbshift/internal/buildinfo"
 	"github.com/saurabhraghuvanshii/dbshift/internal/config"
@@ -21,9 +22,11 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/health"
 	"github.com/saurabhraghuvanshii/dbshift/internal/httpserver"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/physical"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
+	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
 const usage = "usage: control-plane <serve|migrate|version>"
@@ -98,11 +101,14 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	mux.Handle("/", apiHandler)
 
 	// The workers stop with the server, whether it is told to or fails.
+	scanner := scan.Scanner{Store: store, Policy: apiConfig.Policy, Agents: apiConfig.Agents}
 	workCtx, stopWork := context.WithCancel(ctx)
 	var working sync.WaitGroup
 	working.Go(func() {
 		worker.New(worker.Config{
-			Log: log, Store: store, Steps: worker.AvailableSteps(scan.Scanner{Store: store, Policy: apiConfig.Policy}),
+			Log: log, Store: store,
+			Steps:   worker.Steps{workflow.DryRun: worker.DryRunSteps(scanner), workflow.Live: physical.Steps(scanner)},
+			Cleanup: map[workflow.Mode]func(context.Context, worker.Op) error{workflow.Live: physical.Cleanup(scanner)},
 		}).Run(workCtx)
 	})
 	defer working.Wait()
@@ -129,6 +135,10 @@ func loadAPIConfig(get config.Lookup) (api.Config, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("DBSHIFT_ALLOWED_DESTINATIONS: %w", err)
 	}
+	// Read when an agent is contacted, so an install without agents needs none.
+	cfg.Agents = &agent.Client{Policy: cfg.Policy, Files: agent.Files{
+		CA: get("DBSHIFT_AGENT_CA_FILE"), Cert: get("DBSHIFT_AGENT_CLIENT_CERT_FILE"), Key: get("DBSHIFT_AGENT_CLIENT_KEY_FILE"),
+	}}
 	return cfg, nil
 }
 

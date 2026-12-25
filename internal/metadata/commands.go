@@ -15,6 +15,7 @@ import (
 // Errors from commands on runs.
 var (
 	ErrRunActive     = errors.New("the plan has an unfinished run")
+	ErrTargetBusy    = errors.New("another run is replacing the same target")
 	ErrNoRun         = errors.New("the plan has no unfinished run")
 	ErrWrongState    = errors.New("the run is not in a state that allows this")
 	ErrPlanChanged   = errors.New("the approval does not match the run")
@@ -93,12 +94,15 @@ func (s *Store) StartRun(ctx context.Context, c Command, mode workflow.Mode) err
 			return err
 		}
 		r := runRow{MigrationID: c.MigrationID, State: workflow.Preflight}
-		err = tx.QueryRow(ctx, "INSERT INTO dbshift.runs (migration_id, mode, state) VALUES ($1, $2, $3) RETURNING id::text",
-			c.MigrationID, mode, r.State).Scan(&r.ID)
+		err = tx.QueryRow(ctx, "INSERT INTO dbshift.runs (migration_id, mode, state, target_id) VALUES ($1, $2, $3, $4) RETURNING id::text",
+			c.MigrationID, mode, r.State, target).Scan(&r.ID)
+		if errors.Is(translate(err), ErrNameTaken) {
+			return ErrTargetBusy // the plan's own runs were checked above
+		}
 		if err != nil {
 			return err
 		}
-		message := c.Actor.Label + " started a migration"
+		message := c.Actor.Label + " started the migration"
 		if mode == workflow.DryRun {
 			message = c.Actor.Label + " started a dry run"
 		}
@@ -145,23 +149,28 @@ func (s *Store) ApproveRun(ctx context.Context, c Command, gate workflow.Gate, p
 	})
 }
 
-// AbortRun asks the worker to abandon a run. It is refused once fencing may
-// have begun.
-func (s *Store) AbortRun(ctx context.Context, c Command) error {
-	detail := map[string]any{}
+// AbortRun asks the worker to abandon a run and remove what it made. It is
+// refused once fencing may have begun. With force, a run that is already being
+// aborted ends even if something cannot be removed.
+func (s *Store) AbortRun(ctx context.Context, c Command, force bool) error {
+	detail := map[string]any{"force": force}
 	return s.command(ctx, c, "run.abort", detail, func(tx pgx.Tx) error {
 		r, err := activeRun(ctx, tx, c.MigrationID)
 		if err != nil {
 			return err
 		}
-		if !r.position().CanAbort() || r.AbortRequested {
+		if !r.position().CanAbort() || r.AbortRequested != force {
 			return ErrWrongState
 		}
 		detail["run_id"] = r.ID
-		if _, err := tx.Exec(ctx, "UPDATE dbshift.runs SET abort_requested = true WHERE id = $1", r.ID); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE dbshift.runs SET abort_requested = true, abort_forced = $2, last_error = '', next_attempt_at = now() WHERE id = $1", r.ID, force); err != nil {
 			return err
 		}
-		return r.event(ctx, tx, "abort_requested", c.Actor.Label+" asked to abort: "+c.Reason)
+		message := " asked to abort: "
+		if force {
+			message = " asked to end the run without cleaning up: "
+		}
+		return r.event(ctx, tx, "abort_requested", c.Actor.Label+message+c.Reason)
 	})
 }
 

@@ -13,4 +13,8 @@ DBSHIFT_PUBLIC_URL="http://127.0.0.1:${DBSHIFT_CONSOLE_PORT}"
 # The lab identity provider, unless .env names another one.
 DBSHIFT_OIDC_ISSUER="${DBSHIFT_OIDC_ISSUER:-http://127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT}/dex}"
 DBSHIFT_OIDC_CLIENT_ID="${DBSHIFT_OIDC_CLIENT_ID:-dbshift}"
+# The lab's agent certificates, unless .env names others.
+DBSHIFT_AGENT_CA_FILE="${DBSHIFT_AGENT_CA_FILE:-$PWD/.local/lab-agent/ca.crt}"
+DBSHIFT_AGENT_CLIENT_CERT_FILE="${DBSHIFT_AGENT_CLIENT_CERT_FILE:-$PWD/.local/lab-agent/control-plane/client.crt}"
+DBSHIFT_AGENT_CLIENT_KEY_FILE="${DBSHIFT_AGENT_CLIENT_KEY_FILE:-$PWD/.local/lab-agent/control-plane/client.key}"
 set +a

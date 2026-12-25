@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
@@ -16,6 +17,7 @@ import (
 type Scanner struct {
 	Store  *metadata.Store
 	Policy destination.Policy
+	Agents *agent.Client
 }
 
 // Result is a report and the connections it was made from.
@@ -77,6 +79,26 @@ func (s Scanner) RefuseOwnDatabase(ctx context.Context, found *postgres.Discover
 	return nil
 }
 
+func (s Scanner) checkAgent(ctx context.Context, target side) preflight.Agent {
+	address := target.connection.AgentAddress
+	if address == "" {
+		return preflight.Agent{}
+	}
+	found := preflight.Agent{Configured: true}
+	status, err := s.Agents.Status(ctx, address)
+	var known *agent.Error
+	switch {
+	case errors.As(err, &known):
+		found.Problem = known.Message
+	case err != nil:
+		found.Problem = "The agent could not be checked."
+	default:
+		found.Problem = status.Unfit(target.inventory.SystemIdentifier, target.inventory.VersionNumber/10000)
+		found.FreeBytes = status.FreeBytes
+	}
+	return found
+}
+
 // Check scans both servers. It only reads from them.
 func (s Scanner) Check(ctx context.Context, plan metadata.Plan) (Result, error) {
 	var source, target side
@@ -99,8 +121,12 @@ func (s Scanner) Check(ctx context.Context, plan metadata.Plan) (Result, error) 
 			return Result{}, metadata.ErrWrongPurpose
 		}
 	}
+	judged := preflight.Plan{Strategy: plan.Strategy, Databases: plan.Databases}
+	if plan.Strategy == preflight.Physical {
+		judged.Agent = s.checkAgent(ctx, target)
+	}
 	return Result{
-		Report: preflight.Evaluate(preflight.Plan{Strategy: plan.Strategy, Databases: plan.Databases}, source.inventory, target.inventory),
+		Report: preflight.Evaluate(judged, source.inventory, target.inventory),
 		Source: source.connection, Target: target.connection,
 	}, nil
 }

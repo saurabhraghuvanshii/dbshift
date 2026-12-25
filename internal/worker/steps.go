@@ -12,15 +12,15 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
-// AvailableSteps returns the steps this version can do. There are none for
-// live runs yet, so the API refuses to start one.
-func AvailableSteps(scanner scan.Scanner) Steps {
+// DryRunSteps returns the steps of a dry run: the real preflight, and nothing
+// in place of the others.
+func DryRunSteps(scanner scan.Scanner) map[workflow.State]Step {
 	dry := map[workflow.State]Step{}
 	for _, state := range workflow.Working() {
 		dry[state] = skipped{}
 	}
-	dry[workflow.Preflight] = preflightStep{scanner, workflow.DryRun}
-	return Steps{workflow.DryRun: dry}
+	dry[workflow.Preflight] = Preflight{scanner, workflow.DryRun}
+	return dry
 }
 
 // skipped stands in for a step during a dry run.
@@ -36,29 +36,29 @@ func (skipped) Reconcile(context.Context, Op) (Finding, Outcome, error) {
 
 const scanTimeout = 5 * time.Minute
 
-// preflightStep checks the plan against the servers as they are now, whatever
+// Preflight checks the plan against the servers as they are now, whatever
 // earlier reports said. It fixes the identity of what will be approved.
-type preflightStep struct {
-	scanner scan.Scanner
-	mode    workflow.Mode
+type Preflight struct {
+	Scanner scan.Scanner
+	Mode    workflow.Mode
 }
 
 // Reconcile allows a repeat because the scan only reads.
-func (preflightStep) Reconcile(context.Context, Op) (Finding, Outcome, error) {
+func (Preflight) Reconcile(context.Context, Op) (Finding, Outcome, error) {
 	return NotDone, Outcome{}, nil
 }
 
 // Problems that may go away by themselves.
 var passing = []string{"unreachable", "timeout", "server_error"}
 
-func (p preflightStep) Run(ctx context.Context, op Op) (Outcome, error) {
+func (p Preflight) Run(ctx context.Context, op Op) (Outcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
-	plan, err := p.scanner.Store.Migration(ctx, op.MigrationID)
+	plan, err := p.Scanner.Store.Migration(ctx, op.MigrationID)
 	if err != nil {
 		return Outcome{}, err
 	}
-	found, err := p.scanner.Check(ctx, plan)
+	found, err := p.Scanner.Check(ctx, plan)
 	if err != nil {
 		var server *scan.ServerError
 		if errors.As(err, &server) {
@@ -66,8 +66,11 @@ func (p preflightStep) Run(ctx context.Context, op Op) (Outcome, error) {
 		}
 		return Outcome{}, err
 	}
+	if p.Mode == workflow.Live && found.Target.AgentAddress == "" {
+		return Outcome{}, &Failure{Message: "The target connection has no agent address, so DBShift cannot replace its data.", Permanent: true}
+	}
 	report := found.Report
-	err = p.scanner.Store.SaveReport(ctx, metadata.Worker, plan.ID, report, found.Source.UpdatedAt, found.Target.UpdatedAt)
+	err = p.Scanner.Store.SaveReport(ctx, metadata.Worker, plan.ID, report, found.Source.UpdatedAt, found.Target.UpdatedAt)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -80,7 +83,7 @@ func (p preflightStep) Run(ctx context.Context, op Op) (Outcome, error) {
 	return Outcome{
 		Detail: "The checks found no blockers",
 		Subject: &workflow.Subject{
-			RunID: op.RunID, Mode: p.mode, Strategy: plan.Strategy, Databases: report.Databases,
+			RunID: op.RunID, Mode: p.Mode, Strategy: plan.Strategy, Databases: report.Databases,
 			Source: server(found.Source, report.SourceVersion, report.SourceSystem),
 			Target: server(found.Target, report.TargetVersion, report.TargetSystem),
 		},

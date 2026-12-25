@@ -58,6 +58,16 @@ DBShift checks the address it is about to connect to, after DNS. Link-local addr
 - TLS always verifies the certificate and host name. Unencrypted connections are possible only to the machine DBShift runs on.
 - Give DBShift a role with `LOGIN` and `REPLICATION`, not a superuser. [Compatibility checks](compatibility.md) lists what else it needs.
 
+## The target agent
+
+The [agent](agent.md) can replace a server's data, so it accepts only clients with a certificate from its own CA. Whoever holds the control plane's client key can command every agent.
+
+A command must name the run, the system identifiers of both servers and the version. Commands from a worker that was replaced are refused.
+
+The source's password reaches the agent over that connection. It is stored in a file only the agent's user can read, because the standby needs it to reconnect, and deleted when the run is aborted.
+
+A physical copy brings the source's roles and passwords with it. While a live run is in place, the target accepts the source's logins, not its own.
+
 ## Audit log
 
 DBShift records sign-ins, changes and refusals. Changes are saved together with their audit record, or not at all. The database rejects edits and deletions, but someone who controls the metadata database can still remove that protection. Export the log regularly if you need stronger evidence.

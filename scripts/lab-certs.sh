@@ -1,15 +1,40 @@
 #!/usr/bin/env bash
-# Creates a throwaway CA and a server certificate for the lab databases.
-# Usage: lab-certs.sh <directory>. Does nothing while the certificate is valid.
+# Creates throwaway certificates for the lab: one CA for the databases, and
+# another for dbshift-agent and the control plane.
+# Usage: lab-certs.sh <database directory> <agent directory>
+# Keeps an existing CA, so that connections which trust it keep working.
 set -euo pipefail
-dir=$1
+tls=$1
+agent=$2
 umask 077
-mkdir -p "$dir"
-if openssl x509 -checkend 86400 -noout -in "$dir/server.crt" >/dev/null 2>&1; then exit 0; fi
+mkdir -p "$tls" "$agent/agent" "$agent/control-plane"
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
-  -subj "/CN=DBShift lab CA" -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>/dev/null
-openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-  -subj "/CN=DBShift lab database" -keyout "$dir/server.key" -out "$dir/server.csr" 2>/dev/null
-openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -days 365 \
-  -extfile <(printf 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n') -out "$dir/server.crt" 2>/dev/null
+valid() { openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1; }
+
+ca() { # directory, name
+  valid "$1/ca.crt" && return
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+    -subj "/CN=$2" -keyout "$1/ca.key" -out "$1/ca.crt" 2>/dev/null
+}
+issue() { # CA directory, file without extension, name, extensions
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -subj "/CN=$3" -keyout "$2.key" -out "$2.csr" 2>/dev/null
+  openssl x509 -req -in "$2.csr" -CA "$1/ca.crt" -CAkey "$1/ca.key" -days 365 \
+    -extfile <(printf 'basicConstraints=CA:FALSE\n%b' "$4") -out "$2.crt" 2>/dev/null
+}
+
+ca "$tls" "DBShift lab CA"
+# The target reaches the source by its name in the lab network.
+if ! valid "$tls/server.crt" || ! openssl x509 -noout -ext subjectAltName -in "$tls/server.crt" | grep -q lab-source; then
+  issue "$tls" "$tls/server" "DBShift lab database" 'subjectAltName=IP:127.0.0.1,DNS:lab-source\n'
+fi
+
+ca "$agent" "DBShift lab agent CA"
+if ! valid "$agent/agent/agent.crt"; then
+  # Without clientAuth, an agent cannot command another agent.
+  issue "$agent" "$agent/agent/agent" "DBShift lab agent" 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n'
+fi
+if ! valid "$agent/control-plane/client.crt"; then
+  issue "$agent" "$agent/control-plane/client" "DBShift control plane" 'extendedKeyUsage=clientAuth\n'
+fi
+cp "$agent/ca.crt" "$agent/agent/ca.crt"

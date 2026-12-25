@@ -59,10 +59,13 @@ export default async function OverviewPage() {
         <p className="border-line bg-panel text-secondary mt-3 rounded-lg border p-4 text-sm">
           You can{" "}
           <Link href="/migrations" className="underline">
-            plan a migration, check it and practise it
+            plan a migration, check it and replicate it
           </Link>
-          , but not move data yet. Writer authority, lag and activity will
-          appear here once they can be measured.
+          , but not cut over yet. Lag and retained WAL are on the{" "}
+          <Link href="/replication" className="underline">
+            Replication
+          </Link>{" "}
+          page.
         </p>
       </section>
     </>

@@ -149,3 +149,62 @@ test("a dry run waits for an approver and updates open pages", async ({
   await confirm(page, "Changed my mind", "Abort run");
   await expect(run).toContainText("Aborted", live);
 });
+
+test("a live migration replicates until it is aborted", async ({ page }) => {
+  test.setTimeout(180_000);
+  await signIn(page, "admin");
+  // Remove what the other tests made, so that the target can get an agent.
+  const get = async (path: string) =>
+    (await page.request.get(`${running}/v1/${path}`)).json();
+  for (const { id } of (await get("migrations")).migrations)
+    await page.request.delete(`${running}/v1/migrations/${id}`, {
+      data: { reason: "Next test" },
+    });
+  for (const [name, label, address] of [
+    ["lab source", "Replication address", "lab-source:5432"],
+    ["lab target", "Agent address", setting("DBSHIFT_TEST_AGENT")],
+  ]) {
+    await page.goto(`${running}/connections`);
+    await page.getByRole("link", { name }).click();
+    await page.getByRole("link", { name: "Edit" }).click();
+    await page.getByLabel(label!).fill(address!);
+    await page.getByLabel("Password").fill(lab.password);
+    await page.getByRole("button", { name: "Test and save" }).click();
+    await expect(page.getByText(address!)).toBeVisible();
+  }
+
+  await page.goto(`${running}/migrations/new`);
+  await page.getByLabel("Name").fill("Whole server");
+  await page.getByRole("radio", { name: /Physical/ }).check();
+  await page.getByRole("button", { name: "Create plan" }).click();
+  await page.getByRole("button", { name: "Start migration" }).click();
+  await confirm(page, "Move to new hardware", "Start");
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("dialog")).toContainText("will be replaced");
+  await confirm(page, "The target is empty", "Approve");
+
+  const run = page.getByRole("status", { name: "Run" });
+  await expect(run).toContainText("Ready", { timeout: 90_000 });
+  await expect(page.getByRole("status", { name: "Replication" })).toContainText(
+    "Streaming",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByText("cannot cut over yet")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Replication" })
+    .click();
+  await expect(page.getByRole("row", { name: /Whole server/ })).toContainText(
+    "Streaming",
+  );
+
+  await page.getByRole("link", { name: "Whole server" }).click();
+  await page.getByRole("button", { name: "Abort" }).click();
+  await expect(page.getByRole("dialog")).toContainText("original data back");
+  await confirm(page, "Only a test", "Abort run");
+  await expect(run).toContainText("Aborted", { timeout: 60_000 });
+  await page.goto(`${running}/replication`);
+  await expect(page.getByText("No live migration")).toBeVisible();
+});

@@ -26,10 +26,6 @@ export const sections: readonly Section[] = [
   {
     slug: "replication",
     title: "Replication",
-    planned: {
-      summary: "Follow replication progress, lag and retained WAL.",
-      phase: 5,
-    },
   },
   {
     slug: "cdc",

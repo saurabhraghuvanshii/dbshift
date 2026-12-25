@@ -11,10 +11,18 @@ function explain(run: Run): string {
       return "Every step was gone through. No database was changed.";
     return run.last_error || `Ended ${formatTime(run.finished_at)}.`;
   }
-  if (run.abort_requested) return "Aborting…";
+  if (run.abort_requested) {
+    if (run.last_error)
+      return `Cannot finish the abort yet. ${run.last_error} Next attempt ${formatTime(run.next_attempt_at)}.`;
+    return run.mode === "live"
+      ? "Aborting: putting the original target back and removing the replication slot…"
+      : "Aborting…";
+  }
   if (run.state === "NEEDS_INTERVENTION") return run.last_error;
   if (run.needs_approval === "bootstrap")
     return "An approver must agree before anything is copied to the target.";
+  if (run.needs_approval === "cutover" && run.mode === "live")
+    return "The target follows the source. DBShift cannot cut over yet, so this continues until you abort.";
   if (run.needs_approval === "cutover")
     return "An approver must agree before writes move to the target.";
   if (run.last_error)
@@ -81,16 +89,20 @@ export function RunSection({
             <p className="text-base" role="status" aria-label="Run">
               <RunState
                 state={run?.state ?? ""}
-                waiting={run?.needs_approval}
+                waiting={
+                  run?.mode === "live" && run.needs_approval === "cutover"
+                    ? ""
+                    : run?.needs_approval
+                }
               />
             </p>
             <p className="text-secondary mt-1">
               {run
                 ? explain(run)
-                : "DBShift cannot move data yet. A dry run practises the whole process, including approvals, without changing a database."}
+                : "A dry run practises the whole process, including approvals, without changing a database."}
             </p>
           </div>
-          <RunActions id={migration.id} run={run} permissions={permissions} />
+          <RunActions migration={migration} permissions={permissions} />
         </div>
       </Panel>
       {run && (

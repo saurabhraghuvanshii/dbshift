@@ -18,6 +18,7 @@ export function ConnectionForm({ connection }: { connection?: Connection }) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [purpose, setPurpose] = useState(connection?.purpose ?? "source");
   const [tls, setTls] = useState(connection?.tls_mode ?? "verify-full");
 
   return (
@@ -58,7 +59,10 @@ export function ConnectionForm({ connection }: { connection?: Connection }) {
         <select
           name="purpose"
           className={inputStyle}
-          defaultValue={connection?.purpose ?? "source"}
+          value={purpose}
+          onChange={(event) =>
+            setPurpose(event.target.value as Connection["purpose"])
+          }
         >
           <option value="source">Source: migrate from here</option>
           <option value="target">Target: migrate to here</option>
@@ -88,6 +92,33 @@ export function ConnectionForm({ connection }: { connection?: Connection }) {
           />
         </Field>
       </div>
+      {purpose === "source" ? (
+        <Field
+          key="replication"
+          label="Replication address (optional)"
+          hint="Only if the target reaches this server elsewhere than DBShift does, for example db.internal:5432"
+        >
+          <Input
+            name="replication_address"
+            autoCapitalize="none"
+            spellCheck={false}
+            defaultValue={connection?.replication_address}
+          />
+        </Field>
+      ) : (
+        <Field
+          key="agent"
+          label="Agent address (optional)"
+          hint="Where dbshift-agent listens, for example 10.0.0.5:7443. Dry runs do not need it"
+        >
+          <Input
+            name="agent_address"
+            autoCapitalize="none"
+            spellCheck={false}
+            defaultValue={connection?.agent_address}
+          />
+        </Field>
+      )}
       <Field label="Database">
         <Input
           name="database"

@@ -2,12 +2,15 @@ package api
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
@@ -24,6 +27,9 @@ type connectionBody struct {
 	Password secret.Value `json:"password"`
 	TLSMode  string       `json:"tls_mode"`
 	CACert   string       `json:"ca_cert"`
+
+	AgentAddress       string `json:"agent_address"`
+	ReplicationAddress string `json:"replication_address"`
 }
 
 var hostname = regexp.MustCompile(`^([A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\.)*[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$`)
@@ -39,6 +45,16 @@ func validHost(host string) bool {
 		return true
 	}
 	return len(host) <= 253 && hostname.MatchString(host)
+}
+
+// validAddress accepts host:port, or nothing.
+func validAddress(address string) bool {
+	if address == "" {
+		return true
+	}
+	host, port, err := net.SplitHostPort(address)
+	number, portErr := strconv.ParseUint(port, 10, 16)
+	return err == nil && validHost(host) && portErr == nil && number > 0
 }
 
 func (b connectionBody) problem() string {
@@ -59,6 +75,12 @@ func (b connectionBody) problem() string {
 		return "Enter the password."
 	case b.TLSMode != postgres.TLSVerifyFull && b.TLSMode != postgres.TLSDisable:
 		return "TLS mode must be verify-full or disable."
+	case !validAddress(b.AgentAddress) || !validAddress(b.ReplicationAddress):
+		return "Enter addresses as host:port."
+	case b.AgentAddress != "" && b.Purpose != "target":
+		return "Only a target has an agent."
+	case b.ReplicationAddress != "" && b.Purpose != "source":
+		return "Only a source has a replication address."
 	case b.TLSMode == postgres.TLSDisable && b.CACert != "":
 		return "A CA certificate has no effect without TLS. Remove it or turn TLS on."
 	}
@@ -107,7 +129,35 @@ func (s *Server) verified(w http.ResponseWriter, r *http.Request, who auth.Princ
 	}
 	in := metadata.ConnectionInput(body)
 	found, ok := s.discover(w, r, who, action, target, in.Params())
+	if ok && in.AgentAddress != "" {
+		ok = s.checkAgent(w, r, who, action, target, in.AgentAddress, found)
+	}
 	return in, found, ok
+}
+
+// checkAgent proves that the agent answers and looks after this very server.
+func (s *Server) checkAgent(w http.ResponseWriter, r *http.Request, who auth.Principal, action, target, address string, found *postgres.Discovery) bool {
+	status, err := s.scanner.Agents.Status(r.Context(), address)
+	message := ""
+	var known *agent.Error
+	switch {
+	case errors.As(err, &known):
+		message = known.Message
+	case err != nil:
+		s.internalError(w, "check agent", err)
+		return false
+	case status.SystemIdentifier != found.SystemIdentifier:
+		message = "This agent looks after a different PostgreSQL server."
+	default:
+		return true
+	}
+	s.log.Warn("agent refused", "address", address, "error", err)
+	s.audit(r.Context(), metadata.Entry{
+		Actor: who, Action: action, Target: target, Outcome: metadata.Failed,
+		Detail: map[string]any{"code": "agent", "agent_address": address},
+	})
+	writeError(w, http.StatusUnprocessableEntity, "agent", message)
+	return false
 }
 
 func (s *Server) discover(w http.ResponseWriter, r *http.Request, who auth.Principal, action, target string, params postgres.Params) (*postgres.Discovery, bool) {

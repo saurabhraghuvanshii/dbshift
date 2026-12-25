@@ -30,6 +30,7 @@ DBShift supports PostgreSQL 15 to 19.
 | `wal_level`, free replication slots and connections, privileges   | ✓                    | ✓                |
 | Storage layout and standby settings                               | ✓                    |                  |
 | Readiness for `pg_rewind`                                         | ✓                    |                  |
+| The target's agent and its free disk space                        | ✓                    |                  |
 | Replica identity, unlogged tables, large objects, table ownership | Unlogged tables warn | ✓                |
 | Materialized views, foreign tables, event triggers, sequences     |                      | ✓                |
 | Roles that own objects or can log in                              |                      | ✓                |
@@ -37,7 +38,7 @@ DBShift supports PostgreSQL 15 to 19.
 
 ## What is not checked
 
-- **Free disk space.** PostgreSQL does not report it. The report shows how much data there is.
+- **Free disk space on the source, and on targets without an agent.** PostgreSQL does not report it. The report shows how much data there is.
 - **Whether backups exist or can be restored.** The report only shows whether WAL archiving works. Cutover will require a proven restore.
 - **How long a migration will take.** DBShift does not guess.
 - **Whether certificates cover the gateway's name.** This comes with the gateway in Phase 08.

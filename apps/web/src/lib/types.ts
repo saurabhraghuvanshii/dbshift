@@ -58,6 +58,10 @@ export type Connection = {
   username: string;
   tls_mode: "verify-full" | "disable";
   ca_cert: string;
+  /** Where a target's agent listens, as host:port, or "". */
+  agent_address: string;
+  /** How a target reaches a source, if not at host and port, or "". */
+  replication_address: string;
   discovery: Discovery;
   discovered_at: string;
 };
@@ -142,6 +146,8 @@ export type Plan = {
   report_stale: boolean;
   /** Where the latest run is, or "" if the plan was never started. */
   run_state: RunStateName | "";
+  /** Whether a live run is in progress. */
+  replicating: boolean;
 };
 
 /** One plan, with details that lists leave out. */
@@ -185,6 +191,7 @@ export type Run = {
   plan_hash: string;
   needs_approval: Gate;
   abort_requested: boolean;
+  abort_forced: boolean;
   last_error: string;
   next_attempt_at: string;
   created_at: string;
@@ -204,4 +211,36 @@ export type Run = {
     message: string;
     created_at: string;
   }[];
+};
+
+/** A live run's replication. What could not be read is null. */
+export type Replication = {
+  measured_at: string;
+  agent: {
+    phase:
+      "idle" | "copying" | "swapping" | "standby" | "failed" | "discarding";
+    error: string;
+    copied_bytes: number;
+    total_bytes: number;
+  } | null;
+  agent_problem: string;
+  source: {
+    timeline: number;
+    position: string;
+    slot: {
+      active: boolean;
+      wal_status: string;
+      retained_bytes: number | null;
+    } | null;
+    sender: {
+      state: string;
+      replay_behind: number | null;
+      replay_delay_ms: number | null;
+    } | null;
+  } | null;
+  source_problem: string;
+  target: { timeline: number; replayed: string | null } | null;
+  target_problem: string;
+  /** Why the two servers do not belong together, or "". */
+  problem: string;
 };

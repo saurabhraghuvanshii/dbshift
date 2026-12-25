@@ -14,19 +14,12 @@ x-lab-postgres: &lab-postgres
   environment:
     POSTGRES_PASSWORD: ${DBSHIFT_LAB_POSTGRES_PASSWORD:?run make bootstrap to complete .env}
     POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
-  # PostgreSQL insists on owning its key, so copy it before starting.
-  entrypoint:
-    - sh
-    - -euc
-    - |
-      install -d -o postgres -m 700 /tls
-      install -o postgres -m 600 /lab-tls/server.key /tls/server.key
-      install -o postgres -m 644 /lab-tls/server.crt /tls/server.crt
-      exec docker-entrypoint.sh postgres -c wal_level=logical \
-        -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+  entrypoint: [sh, /lab-server.sh]
   configs:
     - source: lab-role
       target: /docker-entrypoint-initdb.d/role.sql
+    - source: lab-server
+      target: /lab-server.sh
   healthcheck:
     test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
     interval: 1s
@@ -79,11 +72,20 @@ services:
       - ${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z
       - lab-source:/var/lib/postgresql
 
+  # PostgreSQL here is started by dbshift-agent, which can replace its data.
   lab-target:
     <<: *lab-postgres
+    init: true
+    environment:
+      POSTGRES_PASSWORD: ${DBSHIFT_LAB_POSTGRES_PASSWORD}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+      LAB_AGENT: "1"
     ports:
       - 127.0.0.1:${DBSHIFT_LAB_TARGET_PORT:-55442}:5432
+      - 127.0.0.1:${DBSHIFT_LAB_AGENT_PORT:-55443}:7443
     volumes:
+      - ${DBSHIFT_BIN_DIR:-../../bin}:/dbshift:ro,z
+      - ${DBSHIFT_LAB_AGENT_TLS_DIR:-../../.local/lab-agent}/agent:/agent-tls:ro,z
       - ${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z
       - lab-target:/var/lib/postgresql
 
@@ -116,6 +118,8 @@ services:
 configs:
   lab-role:
     file: lab-role.sql
+  lab-server:
+    file: lab-server.sh
   identity:
     content: |
       issuer: http://127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT:-5556}/dex

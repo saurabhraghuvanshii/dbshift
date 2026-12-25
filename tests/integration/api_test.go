@@ -168,7 +168,7 @@ func newStack(t *testing.T) *stack {
 	s.url = "http://" + server.Listener.Addr().String()
 	publicURL, _ := url.Parse(s.url)
 	server.Config.Handler, err = api.Handler(api.Config{
-		Log: slog.New(slog.NewJSONHandler(s.log, nil)), Store: metadata.NewStore(pool, box), Policy: policy, PublicURL: publicURL,
+		Log: slog.New(slog.NewJSONHandler(s.log, nil)), Store: metadata.NewStore(pool, box), Policy: policy, PublicURL: publicURL, Agents: agents(policy),
 		OIDC: api.OIDCConfig{Issuer: s.provider.URL, ClientID: "dbshift", ClientSecret: "oidc-client-secret", FirstAdminSubject: "first"},
 	})
 	if err != nil {
@@ -393,6 +393,7 @@ func TestRolesAreEnforced(t *testing.T) {
 		{"DELETE", "/v1/migrations/" + none, "operator admin"},
 		{"POST", "/v1/migrations/" + none + "/preflight", "operator admin"},
 		{"GET", "/v1/migrations/" + none + "/events", "viewer operator approver admin"},
+		{"GET", "/v1/migrations/" + none + "/replication", "viewer operator approver admin"},
 		{"POST", "/v1/migrations/" + none + "/start", "operator admin"},
 		{"POST", "/v1/migrations/" + none + "/abort", "operator admin"},
 		{"POST", "/v1/migrations/" + none + "/resume", "operator admin"},

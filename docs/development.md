@@ -7,12 +7,15 @@
 | `cmd/control-plane`                                         | API process and metadata migrations                        |
 | `cmd/gateway`                                               | Data plane process; must not depend on the control plane   |
 | `internal/api`, `internal/auth`                             | HTTP API, sign-in, roles and permissions                   |
+| `cmd/dbshift-agent`, `internal/agent`                       | Program beside a target that replaces its data             |
+| `cmd/workload`, `internal/workload`                         | Lab writes and the lost-write checker                      |
 | `internal/metadata`                                         | Metadata database access and SQL migrations                |
 | `internal/postgres`                                         | Reads facts from source and target servers                 |
 | `internal/preflight`                                        | Compatibility rules; makes no connections itself           |
 | `internal/scan`                                             | Reads both servers of a plan and applies the rules         |
 | `internal/workflow`                                         | States of a run and the rules between them; no I/O         |
 | `internal/worker`                                           | Carries out runs; recovers interrupted ones                |
+| `internal/physical`                                         | Steps of a live physical run, and its measurements         |
 | `internal/destination`, `internal/secret`                   | Destination allowlist; encryption of stored passwords      |
 | `internal/health`, `internal/httpserver`, `internal/config` | Shared service code                                        |
 | `apps/web`                                                  | Next.js console                                            |
@@ -24,25 +27,36 @@
 
 `make bootstrap` adds missing settings to `.env`, generates random secrets, and never changes a setting that is already there. The scripts load `.env`; the programs read only environment variables.
 
-| Variable                                                                      | Read by                | Meaning                                                       |
-| ----------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------- |
-| `DBSHIFT_METADATA_URL`                                                        | control plane          | Metadata database. Scripts build it from `.env`               |
-| `DBSHIFT_SECRET_KEY`                                                          | control plane          | 32 random bytes in base64. Encrypts stored database passwords |
-| `DBSHIFT_ALLOWED_DESTINATIONS`                                                | control plane          | Where DBShift may connect. Empty means nowhere                |
-| `DBSHIFT_OIDC_ISSUER`, `DBSHIFT_OIDC_CLIENT_ID`, `DBSHIFT_OIDC_CLIENT_SECRET` | control plane          | Identity provider                                             |
-| `DBSHIFT_FIRST_ADMIN_SUBJECT`                                                 | control plane          | Who becomes admin while there is none                         |
-| `DBSHIFT_PUBLIC_URL`                                                          | control plane, console | Address people use for the console                            |
-| `DBSHIFT_CONTROL_PLANE_ADDR`                                                  | control plane          | Listen address, default `127.0.0.1:8080`                      |
-| `DBSHIFT_GATEWAY_ADMIN_ADDR`                                                  | gateway                | Listen address, default `127.0.0.1:8081`                      |
-| `DBSHIFT_CONTROL_PLANE_URL`, `DBSHIFT_GATEWAY_ADMIN_URL`                      | console server         | Where the services are                                        |
+| Variable                                                                                   | Read by                | Meaning                                                       |
+| ------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------- |
+| `DBSHIFT_METADATA_URL`                                                                     | control plane          | Metadata database. Scripts build it from `.env`               |
+| `DBSHIFT_SECRET_KEY`                                                                       | control plane          | 32 random bytes in base64. Encrypts stored database passwords |
+| `DBSHIFT_ALLOWED_DESTINATIONS`                                                             | control plane          | Where DBShift may connect. Empty means nowhere                |
+| `DBSHIFT_OIDC_ISSUER`, `DBSHIFT_OIDC_CLIENT_ID`, `DBSHIFT_OIDC_CLIENT_SECRET`              | control plane          | Identity provider                                             |
+| `DBSHIFT_FIRST_ADMIN_SUBJECT`                                                              | control plane          | Who becomes admin while there is none                         |
+| `DBSHIFT_PUBLIC_URL`                                                                       | control plane, console | Address people use for the console                            |
+| `DBSHIFT_CONTROL_PLANE_ADDR`                                                               | control plane          | Listen address, default `127.0.0.1:8080`                      |
+| `DBSHIFT_GATEWAY_ADMIN_ADDR`                                                               | gateway                | Listen address, default `127.0.0.1:8081`                      |
+| `DBSHIFT_AGENT_CA_FILE`, `DBSHIFT_AGENT_CLIENT_CERT_FILE`, `DBSHIFT_AGENT_CLIENT_KEY_FILE` | control plane          | How it proves itself to agents. Defaults to the lab's         |
+| `DBSHIFT_CONTROL_PLANE_URL`, `DBSHIFT_GATEWAY_ADMIN_URL`                                   | console server         | Where the services are                                        |
 
-Settings that contain `LAB` are used only by the Compose lab.
+Settings that contain `LAB` are used only by the Compose lab. The agent has [its own settings](agent.md#settings).
 
 ## Lab
 
 The lab identity provider has four made-up people who share `DBSHIFT_LAB_USER_PASSWORD`: `admin@`, `operator@`, `approver@` and `viewer@lab.invalid`. Only the admin starts with access. The names are labels; an admin still has to assign each role.
 
-`make lab-up` starts a source and a target PostgreSQL with TLS. When adding them, paste `.local/lab-tls/ca.crt` as the CA certificate.
+`make lab-up` starts a source and a target PostgreSQL with TLS, and an agent on the target. When adding them, paste `.local/lab-tls/ca.crt` as the CA certificate. For a live run, also enter the replication address `lab-source:5432` for the source and the agent address `127.0.0.1:55443` for the target.
+
+### Look for lost writes
+
+`make lab-workload` writes to a database of its own, `dbshift_workload`, on the lab source for 30 seconds. It records what it attempted and what the server answered in `.local/workload.jsonl`, outside the databases it tests. `make lab-check` waits until the target has replayed the source's WAL, then compares:
+
+- **Lost:** acknowledged, but missing
+- **Changed, unexpected, wrong balances:** other damage
+- **Unknown:** the connection broke during the commit, so either result is correct
+
+`scripts/lab-workload.sh run --help` lists more options, such as `--seed` and `--duration`. If you recreate the lab source, delete the ledger too. Both commands refuse servers that are not on this machine.
 
 ## Health endpoints
 
@@ -66,9 +80,11 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15556, 18080 and 18081, so run only one at a time. Both need `psql`. The integration tests also start PostgreSQL 15, 16, 17 and 19.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 18080 and 18081, so run only one at a time. Both need `psql`. The integration tests also start PostgreSQL 15, 16, 17 and 19.
 
 ## Troubleshooting
+
+**"The agent's address is not on the allowlist" after updating:** `.env` keeps its old settings. Set `DBSHIFT_ALLOWED_DESTINATIONS=127.0.0.1/32:55441-55443`, then restart `make dev`.
 
 **`cannot connect` or `password authentication failed` after recreating `.env`:** the database volume still has the old password. Restore the old `.env`. If you don't need the local data, delete the Compose volume `dbshift_metadata` and run `make bootstrap` again.
 

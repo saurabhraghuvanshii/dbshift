@@ -110,6 +110,10 @@ func crashingWorker() {
 			time.Sleep(50 * time.Millisecond) // the signal may arrive a moment later
 		}
 	}
+	if os.Getenv("DBSHIFT_CRASH_WORLD") == "" {
+		crashingLiveWorker(ctx, open("DBSHIFT_CRASH_METADATA"), hook)
+		return
+	}
 	newTestEngine(metadata.NewStore(open("DBSHIFT_CRASH_METADATA"), nil), effectStep{open("DBSHIFT_CRASH_WORLD"), ""}, hook).Run(ctx)
 }
 
@@ -355,7 +359,7 @@ func TestUncertainOutcomeNeedsAPerson(t *testing.T) {
 	if run.ResumeState != workflow.Promoting || run.CanAbort {
 		t.Errorf("resume state %s, can abort %v", run.ResumeState, run.CanAbort)
 	}
-	if err := s.store.AbortRun(t.Context(), s.command()); !errors.Is(err, metadata.ErrWrongState) {
+	if err := s.store.AbortRun(t.Context(), s.command(), false); !errors.Is(err, metadata.ErrWrongState) {
 		t.Errorf("abort during promotion: %v", err)
 	}
 	if err := s.store.ResumeRun(t.Context(), s.command()); err != nil {
@@ -593,7 +597,7 @@ func TestInterruptions(t *testing.T) {
 	go func() { defer close(done); newTestEngine(s.store, step, nil).Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	<-step.started
-	if err := s.store.AbortRun(t.Context(), s.command()); err != nil {
+	if err := s.store.AbortRun(t.Context(), s.command(), false); err != nil {
 		t.Fatal(err)
 	}
 	s.waitFor("abort", func(r *metadata.Run) bool { return r.State == workflow.Aborted })

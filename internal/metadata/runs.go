@@ -57,7 +57,7 @@ func (r runRow) moveTo(ctx context.Context, tx pgx.Tx, next workflow.State, mess
 		resume = from
 	}
 	lastError := ""
-	if next == workflow.Failed || next == workflow.NeedsIntervention {
+	if next.Terminal() && next != workflow.Completed || next == workflow.NeedsIntervention {
 		lastError = message
 	}
 	_, err := tx.Exec(ctx, `
@@ -94,6 +94,7 @@ type Claim struct {
 	State          workflow.State
 	NeedsApproval  workflow.Gate
 	AbortRequested bool
+	AbortForced    bool
 }
 
 // An approval counts only while it is fresh, unused, for this exact plan, and
@@ -110,13 +111,13 @@ func (s *Store) ClaimRun(ctx context.Context, owner string, lease time.Duration)
 		UPDATE dbshift.runs SET lease_token = lease_token + 1, lease_owner = $2, lease_expires_at = now() + $3::interval
 		WHERE id = (
 			SELECT r.id FROM dbshift.runs r
-			WHERE r.finished_at IS NULL AND r.lease_expires_at <= now() AND (r.abort_requested OR (
-				r.state <> 'NEEDS_INTERVENTION' AND r.next_attempt_at <= now()
+			WHERE r.finished_at IS NULL AND r.lease_expires_at <= now() AND r.next_attempt_at <= now() AND (r.abort_requested OR (
+				r.state <> 'NEEDS_INTERVENTION'
 				AND (r.needs_approval = '' OR EXISTS (SELECT `+validApproval+`))))
 			ORDER BY r.next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING id::text, lease_token, migration_id::text, mode, state, needs_approval, abort_requested`,
+		RETURNING id::text, lease_token, migration_id::text, mode, state, needs_approval, abort_requested, abort_forced`,
 		auth.RolesWith(auth.ApproveMigrations), owner, lease).Scan(
-		&c.RunID, &c.Token, &c.MigrationID, &c.Mode, &c.State, &c.NeedsApproval, &c.AbortRequested)
+		&c.RunID, &c.Token, &c.MigrationID, &c.Mode, &c.State, &c.NeedsApproval, &c.AbortRequested, &c.AbortForced)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -189,7 +190,8 @@ func (s *Store) FinishStep(ctx context.Context, l Lease, detail string, subject 
 		}
 		next := r.State.Next()
 		if r.AbortRequested && r.State.CanAbort() {
-			return r.moveTo(ctx, tx, workflow.Aborted, "Aborted")
+			_, err := tx.Exec(ctx, releaseLease, r.ID) // the next claim aborts it
+			return err
 		}
 		if gate := next.GateBefore(); gate != workflow.NoGate {
 			_, err := tx.Exec(ctx, `
@@ -208,7 +210,8 @@ func (s *Store) FinishStep(ctx context.Context, l Lease, detail string, subject 
 func (s *Store) UseApproval(ctx context.Context, l Lease) error {
 	return s.leased(ctx, l, func(tx pgx.Tx, r runRow) error {
 		if r.AbortRequested {
-			return r.moveTo(ctx, tx, workflow.Aborted, "Aborted")
+			_, err := tx.Exec(ctx, releaseLease, r.ID)
+			return err
 		}
 		var approval string
 		err := tx.QueryRow(ctx, "SELECT a.id::text FROM dbshift.runs r CROSS JOIN LATERAL (SELECT a.id "+validApproval+
@@ -265,13 +268,41 @@ func (s *Store) GiveUp(ctx context.Context, l Lease, message string) error {
 	})
 }
 
+// StepBegun reports whether a run ever reached the given step.
+func (s *Store) StepBegun(ctx context.Context, runID string, state workflow.State) (begun bool, err error) {
+	err = s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM dbshift.steps WHERE run_id = $1 AND state = $2)", runID, state).Scan(&begun)
+	return begun, err
+}
+
+// Subject returns what was approved for a run.
+func (s *Store) Subject(ctx context.Context, runID string) (subject workflow.Subject, err error) {
+	err = s.pool.QueryRow(ctx, "SELECT subject FROM dbshift.runs WHERE id = $1 AND subject IS NOT NULL", runID).Scan(&subject)
+	return subject, translate(err)
+}
+
+// RetryAbort schedules another attempt at cleaning up. An abort is not
+// finished until that succeeds or is given up on by a person.
+func (s *Store) RetryAbort(ctx context.Context, l Lease, message string, after time.Duration) error {
+	return s.leased(ctx, l, func(tx pgx.Tx, r runRow) error {
+		var known bool
+		err := tx.QueryRow(ctx, `
+			UPDATE dbshift.runs r SET last_error = $2, next_attempt_at = now() + $3::interval,
+				lease_owner = '', lease_expires_at = '-infinity'
+			FROM dbshift.runs before WHERE r.id = $1 AND before.id = r.id RETURNING before.last_error = $2`, r.ID, message, after).Scan(&known)
+		if err != nil || known {
+			return err
+		}
+		return r.event(ctx, tx, "retry", "Cannot clean up yet: "+message)
+	})
+}
+
 // FinishAbort ends a run whose abort was requested.
-func (s *Store) FinishAbort(ctx context.Context, l Lease) error {
+func (s *Store) FinishAbort(ctx context.Context, l Lease, message string) error {
 	return s.leased(ctx, l, func(tx pgx.Tx, r runRow) error {
 		if !r.AbortRequested || !r.position().CanAbort() {
 			return ErrWrongState
 		}
-		return r.moveTo(ctx, tx, workflow.Aborted, "Aborted")
+		return r.moveTo(ctx, tx, workflow.Aborted, message)
 	})
 }
 
@@ -298,6 +329,7 @@ type Run struct {
 	PlanHash       string            `json:"plan_hash"`
 	NeedsApproval  workflow.Gate     `json:"needs_approval"`
 	AbortRequested bool              `json:"abort_requested"`
+	AbortForced    bool              `json:"abort_forced"`
 	LastError      string            `json:"last_error"`
 	NextAttemptAt  time.Time         `json:"next_attempt_at"`
 	CreatedAt      time.Time         `json:"created_at"`
@@ -332,7 +364,7 @@ const selectEvents = "SELECT id, run_id::text, kind, state, message, created_at 
 // LatestRun returns the plan's newest run, or nil if it was never started.
 func (s *Store) LatestRun(ctx context.Context, migrationID string) (*Run, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, mode, state, resume_state, subject, plan_hash, needs_approval, abort_requested, last_error,
+		SELECT id::text, mode, state, resume_state, subject, plan_hash, needs_approval, abort_requested, abort_forced, last_error,
 		       next_attempt_at, created_at, finished_at
 		FROM dbshift.runs WHERE migration_id = $1 ORDER BY created_at DESC, id LIMIT 1`, migrationID)
 	if err != nil {

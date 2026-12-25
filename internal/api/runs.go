@@ -12,14 +12,16 @@ import (
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
 type commandBody struct {
-	// Mode is used by start, Gate and PlanHash by approve.
+	// Mode is used by start, Gate and PlanHash by approve, Force by abort.
 	Mode     workflow.Mode `json:"mode,omitempty"`
 	Gate     workflow.Gate `json:"gate,omitempty"`
 	PlanHash string        `json:"plan_hash,omitempty"`
+	Force    bool          `json:"force,omitempty"`
 	Reason   string        `json:"reason"`
 }
 
@@ -68,7 +70,14 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request, c metadata.Com
 	case workflow.DryRun:
 		return s.store.StartRun(r.Context(), c, body.Mode)
 	case workflow.Live:
-		writeError(w, http.StatusConflict, "not_available", "DBShift cannot move data yet. Only dry runs are possible.")
+		plan, err := s.store.Migration(r.Context(), c.MigrationID)
+		if err != nil {
+			return err
+		}
+		if plan.Strategy == preflight.Physical {
+			return s.store.StartRun(r.Context(), c, body.Mode)
+		}
+		writeError(w, http.StatusConflict, "not_available", "DBShift cannot do logical replication yet. Only dry runs are possible.")
 	default:
 		invalid(w, "Mode must be dry_run or live.")
 	}
@@ -82,11 +91,21 @@ func (s *Server) approveRun(w http.ResponseWriter, r *http.Request, c metadata.C
 		writeError(w, http.StatusForbidden, "forbidden", "Only a signed-in person can approve.")
 		return errAnswered
 	}
+	if body.Gate == workflow.CutoverGate {
+		run, err := s.store.LatestRun(r.Context(), c.MigrationID)
+		if err != nil {
+			return err
+		}
+		if run != nil && run.Mode == workflow.Live {
+			writeError(w, http.StatusConflict, "not_available", "DBShift cannot cut over yet. The target keeps following the source until you abort.")
+			return errAnswered
+		}
+	}
 	return s.store.ApproveRun(r.Context(), c, body.Gate, body.PlanHash)
 }
 
-func (s *Server) abortRun(_ http.ResponseWriter, r *http.Request, c metadata.Command, _ commandBody) error {
-	return s.store.AbortRun(r.Context(), c)
+func (s *Server) abortRun(_ http.ResponseWriter, r *http.Request, c metadata.Command, body commandBody) error {
+	return s.store.AbortRun(r.Context(), c, body.Force)
 }
 
 func (s *Server) resumeRun(_ http.ResponseWriter, r *http.Request, c metadata.Command, _ commandBody) error {
@@ -211,4 +230,30 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, who auth.P
 			return
 		}
 	}
+}
+
+// replication measures a live run's replication now, or up to two seconds ago.
+func (s *Server) replication(w http.ResponseWriter, r *http.Request, _ auth.Principal) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	run, err := s.store.LatestRun(r.Context(), id)
+	if err == nil && run == nil {
+		_, err = s.store.Migration(r.Context(), id)
+	}
+	if err != nil {
+		s.storeError(w, "read run", err)
+		return
+	}
+	if run == nil || run.Mode != workflow.Live || run.FinishedAt != nil {
+		writeError(w, http.StatusConflict, "no_replication", "This plan has no live run in progress.")
+		return
+	}
+	measured, err := s.monitor.Measure(r.Context(), s.scanner, id, run.ID)
+	if err != nil {
+		s.storeError(w, "measure replication", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, measured)
 }

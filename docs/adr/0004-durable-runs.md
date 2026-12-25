@@ -1,6 +1,6 @@
 # ADR 0004: Durable runs
 
-Status: proposed, awaiting owner review of Phase 04. Date: 2026-12-25.
+Status: accepted. Date: 2026-12-25.
 
 ## Decisions
 

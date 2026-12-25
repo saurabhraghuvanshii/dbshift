@@ -3,16 +3,14 @@
 import { useRef } from "react";
 import { ReasonDialog } from "@/components/reason-dialog";
 import { send } from "@/lib/send";
-import type { Permission, Run } from "@/lib/types";
+import type { Migration, Permission } from "@/lib/types";
 
 /** The buttons that act on a run. The server checks every one again. */
 export function RunActions({
-  id,
-  run,
+  migration: { id, run, strategy, target_name },
   permissions,
 }: {
-  id: string;
-  run: Run | null;
+  migration: Migration;
   permissions: Permission[];
 }) {
   // Kept until the server confirms, so that trying again after a lost answer
@@ -38,6 +36,7 @@ export function RunActions({
       {active &&
         run.needs_approval !== "" &&
         run.subject &&
+        (dry || run.needs_approval === "bootstrap") &&
         !run.abort_requested &&
         permissions.includes("migrations:approve") && (
           <ReasonDialog
@@ -60,7 +59,7 @@ export function RunActions({
               {dry
                 ? "This is a dry run. Approving changes no database."
                 : run.needs_approval === "bootstrap"
-                  ? "Everything on the target server will be replaced."
+                  ? "Everything on the target server will be replaced by a copy of the whole source server. The original is kept beside it until the run ends."
                   : "Writes will move from the source to the target."}
             </p>
             <dl className="text-secondary space-y-2 text-sm">
@@ -119,7 +118,47 @@ export function RunActions({
           onConfirm={(form) => act("abort", {}, form)}
         >
           <p className="text-secondary text-sm">
-            The run ends and cannot be continued. You can start the plan again.
+            {dry
+              ? "The run ends and cannot be continued. You can start the plan again."
+              : "Replication ends. DBShift deletes the copy, puts the target's original data back, and removes the replication slot from the source. The source's own data is not touched."}
+          </p>
+        </ReasonDialog>
+      )}
+      {canWrite &&
+        active &&
+        run.abort_requested &&
+        !run.abort_forced &&
+        run.last_error !== "" && (
+          <ReasonDialog
+            trigger="End without cleaning up"
+            title="End without cleaning up?"
+            confirm="End run"
+            onConfirm={(form) => act("abort", { force: true }, form)}
+          >
+            <p className="text-sm">
+              DBShift tries once more, then ends the run whatever happens.
+              Someone then has to clean up by hand. A replication slot left on
+              the source makes it keep WAL until its disk is full.
+            </p>
+            <p className="text-secondary font-mono text-xs break-all">
+              dbshift_{run.id.replaceAll("-", "")}
+            </p>
+          </ReasonDialog>
+        )}
+      {canWrite && !active && strategy === "physical" && (
+        <ReasonDialog
+          trigger="Start migration"
+          title="Start the migration?"
+          confirm="Start"
+          onConfirm={(form) => act("start", { mode: "live" }, form)}
+        >
+          <p className="text-sm">
+            DBShift checks both servers, then waits for an approver before it
+            replaces everything on {target_name} with a copy of the source.
+          </p>
+          <p className="text-secondary text-sm">
+            It needs dbshift-agent on the target. The copy then follows the
+            source until you abort: cutover is not available yet.
           </p>
         </ReasonDialog>
       )}

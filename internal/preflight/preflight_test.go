@@ -45,9 +45,9 @@ func empty(system string) *postgres.Inventory {
 
 func plan(strategy Strategy) Plan {
 	if strategy == Logical {
-		return Plan{Logical, []string{"app"}}
+		return Plan{Strategy: Logical, Databases: []string{"app"}}
 	}
-	return Plan{Physical, nil}
+	return Plan{Strategy: Physical, Agent: Agent{Configured: true, FreeBytes: 10 << 30}}
 }
 
 func ids(report Report, status Status) []string {
@@ -208,5 +208,30 @@ func TestByteOrderLocalesNeverConflict(t *testing.T) {
 				t.Errorf("%s %s for C.UTF-8", status, id)
 			}
 		}
+	}
+}
+
+func TestAgentAndDiskSpace(t *testing.T) {
+	for name, test := range map[string]struct {
+		agent  Agent
+		status Status
+		id     string
+	}{
+		"no agent":    {Agent{}, Warning, "agent"},
+		"unreachable": {Agent{Configured: true, Problem: "x"}, Blocker, "agent"},
+		"ready":       {Agent{Configured: true, FreeBytes: 10 << 30}, Pass, "agent"},
+		"disk full":   {Agent{Configured: true, FreeBytes: 1 << 20}, Blocker, "disk_space"},
+	} {
+		report := Evaluate(Plan{Strategy: Physical, Agent: test.agent}, server("1"), empty("2"))
+		if !slices.Contains(ids(report, test.status), test.id) {
+			t.Errorf("%s: %+v", name, report.Checks)
+		}
+		if (report.Verdict == Blocked) != (test.status == Blocker) {
+			t.Errorf("%s: %s", name, report.Verdict)
+		}
+	}
+	// Logical plans never mention it.
+	if report := Evaluate(plan(Logical), server("1"), empty("2")); slices.Contains(ids(report, Warning), "agent") {
+		t.Error("a logical plan asks for an agent")
 	}
 }

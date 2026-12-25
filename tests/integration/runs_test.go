@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,33 +16,54 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/physical"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
+	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
+
+func newScanner(pool *pgxpool.Pool) (scan.Scanner, error) {
+	box, boxErr := secret.NewBox(os.Getenv("DBSHIFT_SECRET_KEY"))
+	policy, policyErr := destination.Parse(os.Getenv("DBSHIFT_ALLOWED_DESTINATIONS"))
+	return scan.Scanner{Store: metadata.NewStore(pool, box), Policy: policy, Agents: agents(policy)}, errors.Join(boxErr, policyErr)
+}
+
+func agents(policy destination.Policy) *agent.Client {
+	return &agent.Client{Policy: policy, Files: agent.Files{
+		CA:   os.Getenv("DBSHIFT_AGENT_CA_FILE"),
+		Cert: os.Getenv("DBSHIFT_AGENT_CLIENT_CERT_FILE"), Key: os.Getenv("DBSHIFT_AGENT_CLIENT_KEY_FILE"),
+	}}
+}
+
+// workerConfig is what ships, only more impatient.
+func workerConfig(scanner scan.Scanner) worker.Config {
+	return worker.Config{
+		Store: scanner.Store, Poll: 20 * time.Millisecond,
+		Steps:   worker.Steps{workflow.DryRun: worker.DryRunSteps(scanner), workflow.Live: physical.Steps(scanner)},
+		Cleanup: map[workflow.Mode]func(context.Context, worker.Op) error{workflow.Live: physical.Cleanup(scanner)},
+	}
+}
 
 // work runs the real worker with the steps that ship.
 func (s *stack) work() {
 	s.t.Helper()
-	box, err := secret.NewBox(os.Getenv("DBSHIFT_SECRET_KEY"))
+	scanner, err := newScanner(s.pool)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	policy, err := destination.Parse(os.Getenv("DBSHIFT_ALLOWED_DESTINATIONS"))
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	store := metadata.NewStore(s.pool, box)
 	ctx, cancel := context.WithCancel(s.t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		worker.New(worker.Config{
-			Log: slog.New(slog.NewJSONHandler(s.log, nil)), Store: store, Poll: 20 * time.Millisecond,
-			Steps: worker.AvailableSteps(scan.Scanner{Store: store, Policy: policy}),
-		}).Run(ctx)
+		cfg := workerConfig(scanner)
+		cfg.Log = slog.New(slog.NewJSONHandler(s.log, nil))
+		worker.New(cfg).Run(ctx)
 	}()
 	s.t.Cleanup(func() { cancel(); <-done })
 }
@@ -70,8 +92,13 @@ func (p planned) act(c *client, status int, code, action string, body map[string
 // until waits for the run to reach a state, or to wait for a gate.
 func (p planned) until(state, gate string) map[string]any {
 	p.t.Helper()
+	return p.wait(state, gate, 10*time.Second)
+}
+
+func (p planned) wait(state, gate string, limit time.Duration) map[string]any {
+	p.t.Helper()
 	var run map[string]any
-	for range 400 {
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); {
 		run = p.expect(200, "", "GET", p.path, nil)["run"].(map[string]any)
 		if run["state"] == state && run["needs_approval"] == gate {
 			return run
@@ -92,7 +119,6 @@ func TestDryRunFromStartToEnd(t *testing.T) {
 		t.Error("a new plan already has a run")
 	}
 
-	plan.act(operator, 409, "not_available", "start", map[string]any{"mode": "live"})
 	plan.act(operator, 400, "invalid", "start", map[string]any{"mode": "x"})
 	plan.act(operator, 409, "no_run", "abort", map[string]any{})
 	plan.act(approver, 403, "forbidden", "start", map[string]any{"mode": "dry_run"})
@@ -148,6 +174,7 @@ func TestRunFailsOnBlockersAndCanBeAborted(t *testing.T) {
 	s.work()
 	admin := s.admin()
 	plan := admin.plan("DBSHIFT_TEST_SOURCE", "DBSHIFT_TEST_TARGET", "logical", "gone")
+	plan.act(admin, 409, "not_available", "start", map[string]any{"mode": "live"}) // logical
 	plan.act(admin, 202, "", "start", map[string]any{"mode": "dry_run"})
 	if run := plan.until("FAILED", ""); !strings.Contains(run["last_error"].(string), "blockers") {
 		t.Errorf("last error %v", run["last_error"])
@@ -162,6 +189,10 @@ func TestRunFailsOnBlockersAndCanBeAborted(t *testing.T) {
 		"name": "good", "strategy": "physical", "source_id": saved["source_id"], "target_id": saved["target_id"],
 	})
 	good := planned{admin, "/v1/migrations/" + created["id"].(string)}
+	good.act(admin, 202, "", "start", map[string]any{"mode": "live"})
+	if run := good.until("FAILED", ""); !strings.Contains(run["last_error"].(string), "no agent address") {
+		t.Errorf("last error %v", run["last_error"])
+	}
 	good.act(admin, 202, "", "start", map[string]any{"mode": "dry_run"})
 	good.until("PREFLIGHT", "bootstrap")
 	good.act(admin, 409, "wrong_state", "resume", map[string]any{})

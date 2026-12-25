@@ -6,7 +6,7 @@ LDFLAGS := -X github.com/saurabhraghuvanshii/dbshift/internal/buildinfo.Version=
 GO_DIRS := cmd internal scripts tests
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: help bootstrap dev db-up db-down lab-up lab-fixtures migrate build build-go build-web fmt fmt-check \
+.PHONY: help bootstrap dev db-up db-down lab-up lab-fixtures lab-workload lab-check migrate build build-go build-web fmt fmt-check \
 	lint typecheck test-unit test-integration test-e2e audit ci
 
 help: ## Show available commands
@@ -24,11 +24,16 @@ db-up: ## Start the metadata database and the lab identity provider
 db-down: ## Stop all containers and keep their data
 	$(COMPOSE) --profile lab down
 
-lab-up: ## Start a disposable source and target PostgreSQL
-	scripts/lab-certs.sh .local/lab-tls
+lab-up: build-go ## Start a disposable source and target PostgreSQL
+	scripts/lab-certs.sh .local/lab-tls .local/lab-agent
 	$(COMPOSE) --profile lab up --detach --wait
-	@for server in lab-source lab-target; do scripts/lab-psql.sh $$server --quiet <deploy/compose/lab-role.sql || exit 1; done
-	@echo "Source 127.0.0.1:55441 and target 127.0.0.1:55442, unless .env says otherwise"
+	@# A target that follows the source has its role from there, and is read-only.
+	@for server in lab-source lab-target; do \
+		[[ "$$(scripts/lab-psql.sh $$server -tAc 'SELECT pg_is_in_recovery()')" == t ]] || \
+		scripts/lab-psql.sh $$server --quiet <deploy/compose/lab-role.sql || exit 1; done
+	@echo "Source 127.0.0.1:55441, replication address lab-source:5432"
+	@echo "Target 127.0.0.1:55442, agent address 127.0.0.1:55443 (ports can be changed in .env)"
+	@grep -q '^DBSHIFT_ALLOWED_DESTINATIONS=.*55443' .env || echo "Allow the agent: set DBSHIFT_ALLOWED_DESTINATIONS=127.0.0.1/32:55441-55443 in .env, then restart make dev"
 	@echo "Database postgres, user dbshift, password DBSHIFT_LAB_POSTGRES_PASSWORD from .env"
 	@echo "CA certificate: .local/lab-tls/ca.crt"
 
@@ -38,6 +43,12 @@ migrate: ## Apply pending metadata migrations
 lab-fixtures: ## Add example databases to the lab source, some deliberately incompatible
 	scripts/lab-psql.sh lab-source --quiet <tests/fixtures/source.sql
 	@echo "Added fixture_ready and fixture_incompatible to the lab source"
+
+lab-workload: build-go ## Write to the lab source for 30 seconds, recording every outcome
+	scripts/lab-workload.sh run
+
+lab-check: build-go ## Look on the lab target for writes that were lost
+	scripts/lab-workload.sh check
 
 build: build-go build-web ## Build everything
 

@@ -122,8 +122,8 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 		ORDER BY u.created_at, u.id`)
 }
 
-// Subject returns the identity provider's name for a user.
-func (s *Store) Subject(ctx context.Context, userID string) (string, error) {
+// UserSubject returns the identity provider's name for a user.
+func (s *Store) UserSubject(ctx context.Context, userID string) (string, error) {
 	var subject string
 	err := s.pool.QueryRow(ctx, "SELECT subject FROM dbshift.users WHERE id = $1", userID).Scan(&subject)
 	return subject, translate(err)

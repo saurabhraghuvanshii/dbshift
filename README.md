@@ -2,7 +2,7 @@
 
 Self-hosted database migration, gateway and reliability laboratory.
 
-**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, and practise it with a dry run. DBShift cannot migrate a database or route traffic yet.
+**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server to a new one. DBShift cannot cut over or route traffic yet.
 
 ## Run it locally
 
@@ -15,7 +15,7 @@ make dev         # runs all three services; Ctrl+C stops them
 
 Open <http://127.0.0.1:3000> and sign in as `admin@lab.invalid`. The password is `DBSHIFT_LAB_USER_PASSWORD` in `.env`. The gateway shows **Attention** because it has no routes yet. That is expected.
 
-To have something to connect to, run `make lab-up`. It starts two disposable PostgreSQL servers and prints how to reach them. `make lab-fixtures` adds two example databases to the source: one that can be migrated and one that cannot.
+To have something to connect to, run `make lab-up`. It starts two disposable PostgreSQL servers and prints how to reach them. `make lab-fixtures` adds two example databases to the source: one that can be migrated and one that cannot. `make lab-workload` writes to the source for 30 seconds, and `make lab-check` then looks for lost writes on the target.
 
 `make db-down` stops the containers and keeps their data. Run `make help` to see every command. After pulling changes, run `make bootstrap` again; it keeps your settings.
 
@@ -24,5 +24,6 @@ To have something to connect to, run `make lab-up`. It starts two disposable Pos
 - [Development guide](docs/development.md): layout, settings, tests and troubleshooting
 - [Access and security](docs/security.md): roles, tokens, allowed destinations and the API
 - [Compatibility checks](docs/compatibility.md): what is checked, and what is not
-- [Migration runs](docs/runs.md): dry runs, approvals, interruptions and live events
+- [Migration runs](docs/runs.md): dry runs, live runs, approvals, interruptions and live events
+- [The target agent](docs/agent.md): what replaces the target's data, and how to install it
 - [Architecture decisions](docs/adr)
