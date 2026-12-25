@@ -1,6 +1,6 @@
 # ADR 0001: Foundation
 
-Status: proposed, awaiting owner review of Phase 01. Date: 2026-12-25.
+Status: accepted with Phase 01. Date: 2026-12-25.
 
 ## Decisions
 
@@ -12,7 +12,7 @@ Status: proposed, awaiting owner review of Phase 01. Date: 2026-12-25.
 
 **The gateway does not link the metadata package.** A test enforces this, because the gateway must keep working when the control plane is down.
 
-**Loopback only.** There is no authentication until Phase 02, so services refuse any other listen address.
+**Loopback only.** The services speak plain HTTP, so they refuse any other listen address.
 
 **The console checks health on its server.** Browsers never contact the Go services directly, so those services need no CORS rules.
 

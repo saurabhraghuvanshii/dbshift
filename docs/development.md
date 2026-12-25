@@ -14,17 +14,27 @@
 
 ## Settings
 
-`make bootstrap` writes `.env` with a random database password and never replaces an existing file. The scripts load `.env`; the programs read only environment variables.
+`make bootstrap` adds missing settings to `.env`, generates random secrets, and never changes a setting that is already there. The scripts load `.env`; the programs read only environment variables.
 
-| Variable                     | Read by        | Default                            |
-| ---------------------------- | -------------- | ---------------------------------- |
-| `DBSHIFT_METADATA_URL`       | control plane  | none; scripts build it from `.env` |
-| `DBSHIFT_CONTROL_PLANE_ADDR` | control plane  | `127.0.0.1:8080`                   |
-| `DBSHIFT_GATEWAY_ADMIN_ADDR` | gateway        | `127.0.0.1:8081`                   |
-| `DBSHIFT_CONTROL_PLANE_URL`  | console server | `http://127.0.0.1:8080`            |
-| `DBSHIFT_GATEWAY_ADMIN_URL`  | console server | `http://127.0.0.1:8081`            |
+| Variable                                                                      | Read by                | Meaning                                                       |
+| ----------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------- |
+| `DBSHIFT_METADATA_URL`                                                        | control plane          | Metadata database. Scripts build it from `.env`               |
+| `DBSHIFT_SECRET_KEY`                                                          | control plane          | 32 random bytes in base64. Encrypts stored database passwords |
+| `DBSHIFT_ALLOWED_DESTINATIONS`                                                | control plane          | Where DBShift may connect. Empty means nowhere                |
+| `DBSHIFT_OIDC_ISSUER`, `DBSHIFT_OIDC_CLIENT_ID`, `DBSHIFT_OIDC_CLIENT_SECRET` | control plane          | Identity provider                                             |
+| `DBSHIFT_FIRST_ADMIN_SUBJECT`                                                 | control plane          | Who becomes admin while there is none                         |
+| `DBSHIFT_PUBLIC_URL`                                                          | control plane, console | Address people use for the console                            |
+| `DBSHIFT_CONTROL_PLANE_ADDR`                                                  | control plane          | Listen address, default `127.0.0.1:8080`                      |
+| `DBSHIFT_GATEWAY_ADMIN_ADDR`                                                  | gateway                | Listen address, default `127.0.0.1:8081`                      |
+| `DBSHIFT_CONTROL_PLANE_URL`, `DBSHIFT_GATEWAY_ADMIN_URL`                      | console server         | Where the services are                                        |
 
-`.env` also sets `DBSHIFT_METADATA_PASSWORD`, `DBSHIFT_METADATA_PORT` and `DBSHIFT_CONSOLE_PORT`.
+Settings that contain `LAB` are used only by the Compose lab.
+
+## Lab
+
+The lab identity provider has four made-up people who share `DBSHIFT_LAB_USER_PASSWORD`: `admin@`, `operator@`, `approver@` and `viewer@lab.invalid`. Only the admin starts with access. The names are labels; an admin still has to assign each role.
+
+`make lab-up` starts a source and a target PostgreSQL with TLS. When adding them, paste `.local/lab-tls/ca.crt` as the CA certificate.
 
 ## Health endpoints
 
@@ -48,10 +58,14 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own PostgreSQL container and remove it afterwards. They never use the development database. Browser tests use ports 13000, 13001, 18080 and 18081.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15556, 18080 and 18081, so run only one at a time.
 
 ## Troubleshooting
 
 **`cannot connect` or `password authentication failed` after recreating `.env`:** the database volume still has the old password. Restore the old `.env`. If you don't need the local data, delete the Compose volume `dbshift_metadata` and run `make bootstrap` again.
+
+**Sign-in ends with "took too long or was already used":** open the console at exactly `DBSHIFT_PUBLIC_URL`. Cookies set on `localhost` are not sent to `127.0.0.1`.
+
+**"secret was sealed with a different DBSHIFT_SECRET_KEY" in the log:** the key changed after connections were saved. Restore the old key, or edit each connection and enter its password again.
 
 **Port already in use:** change the port in `.env`, then run `make db-up` and `make dev` again.

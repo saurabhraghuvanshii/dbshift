@@ -3,10 +3,10 @@ export NEXT_TELEMETRY_DISABLED := 1
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/saurabhraghuvanshii/dbshift/internal/buildinfo.Version=$(VERSION)
-GO_DIRS := cmd internal tests
+GO_DIRS := cmd internal scripts tests
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: help bootstrap dev db-up db-down migrate build build-go build-web fmt fmt-check \
+.PHONY: help bootstrap dev db-up db-down lab-up migrate build build-go build-web fmt fmt-check \
 	lint typecheck test-unit test-integration test-e2e audit ci
 
 help: ## Show available commands
@@ -18,11 +18,18 @@ bootstrap: ## Prepare a fresh checkout: .env, dependencies, database, schema
 dev: build-go ## Run the control plane, gateway and console
 	scripts/dev.sh
 
-db-up: ## Start the metadata database
+db-up: ## Start the metadata database and the lab identity provider
 	$(COMPOSE) up --detach --wait
 
-db-down: ## Stop the metadata database and keep its data
-	$(COMPOSE) down
+db-down: ## Stop all containers and keep their data
+	$(COMPOSE) --profile lab down
+
+lab-up: ## Start a disposable source and target PostgreSQL
+	scripts/lab-certs.sh .local/lab-tls
+	$(COMPOSE) --profile lab up --detach --wait
+	@echo "Source 127.0.0.1:55441 and target 127.0.0.1:55442, unless .env says otherwise"
+	@echo "Database postgres, user dbshift, password DBSHIFT_LAB_POSTGRES_PASSWORD from .env"
+	@echo "CA certificate: .local/lab-tls/ca.crt"
 
 migrate: ## Apply pending metadata migrations
 	scripts/migrate.sh

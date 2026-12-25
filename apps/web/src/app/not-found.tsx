@@ -1,15 +1,9 @@
-import Link from "next/link";
+import NotFound from "./(console)/not-found";
 
-export default function NotFound() {
+export default function RootNotFound() {
   return (
-    <>
-      <h1 className="text-xl font-semibold">Page not found</h1>
-      <Link
-        href="/"
-        className="text-accent mt-4 inline-block text-sm underline"
-      >
-        Go to Overview
-      </Link>
-    </>
+    <main className="p-6">
+      <NotFound />
+    </main>
   );
 }

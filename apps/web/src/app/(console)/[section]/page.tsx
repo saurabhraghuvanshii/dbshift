@@ -6,7 +6,9 @@ type Props = { params: Promise<{ section: string }> };
 
 async function findSection({ params }: Props) {
   const { section: slug } = await params;
-  return sections.find((section) => section.slug === slug) ?? notFound();
+  const section = sections.find((candidate) => candidate.slug === slug);
+  if (!section?.planned) notFound();
+  return { title: section.title, ...section.planned };
 }
 
 export async function generateMetadata(props: Props): Promise<Metadata> {

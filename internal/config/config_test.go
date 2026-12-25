@@ -30,3 +30,21 @@ func TestListenAddr(t *testing.T) {
 		})
 	}
 }
+
+func TestWebURL(t *testing.T) {
+	for value, ok := range map[string]bool{
+		"https://dbshift.example.com":  true,
+		"http://127.0.0.1:3000":        true,
+		"http://localhost:3000":        true,
+		"http://dbshift.example.com":   false,
+		"http://127.0.0.1.example.com": false,
+		"https://user:pw@example.com":  false,
+		"ftp://127.0.0.1":              false,
+		"127.0.0.1:3000":               false,
+		"":                             false,
+	} {
+		if _, err := WebURL(env(map[string]string{"URL": value}), "URL"); (err == nil) != ok {
+			t.Errorf("%q: %v", value, err)
+		}
+	}
+}

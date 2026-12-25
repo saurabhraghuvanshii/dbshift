@@ -1,0 +1,289 @@
+// Package api serves the control plane's HTTP API.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
+	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
+	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
+)
+
+const maxBody = 256 << 10
+
+// Server handles API requests.
+type Server struct {
+	log       *slog.Logger
+	store     *metadata.Store
+	policy    destination.Policy
+	oidc      *oidcClient
+	publicURL *url.URL
+
+	signIns     *rate.Limiter
+	requests    *limiters
+	discoveries *limiters
+}
+
+// Config holds what the API needs.
+type Config struct {
+	Log       *slog.Logger
+	Store     *metadata.Store
+	Policy    destination.Policy
+	PublicURL *url.URL
+	OIDC      OIDCConfig
+}
+
+// Handler returns the API.
+func Handler(cfg Config) (http.Handler, error) {
+	s := &Server{
+		log: cfg.Log, store: cfg.Store, policy: cfg.Policy, publicURL: cfg.PublicURL,
+		oidc:        newOIDCClient(cfg.OIDC, cfg.PublicURL),
+		signIns:     rate.NewLimiter(5, 30),
+		requests:    &limiters{limit: 20, burst: 100},
+		discoveries: &limiters{limit: 0.5, burst: 10},
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /auth/login", s.login)
+	mux.HandleFunc("GET /auth/callback", s.callback)
+	mux.HandleFunc("POST /auth/logout", s.logout)
+
+	mux.HandleFunc("GET /v1/me", s.me)
+	mux.Handle("GET /v1/adapters", s.allow(auth.ReadConnections, s.adapters))
+	mux.Handle("GET /v1/connections", s.allow(auth.ReadConnections, s.listConnections))
+	mux.Handle("POST /v1/connections", s.allow(auth.WriteConnections, s.createConnection))
+	mux.Handle("GET /v1/connections/{id}", s.allow(auth.ReadConnections, s.getConnection))
+	mux.Handle("PUT /v1/connections/{id}", s.allow(auth.WriteConnections, s.replaceConnection))
+	mux.Handle("DELETE /v1/connections/{id}", s.allow(auth.WriteConnections, s.deleteConnection))
+	mux.Handle("POST /v1/connections/{id}/discover", s.allow(auth.WriteConnections, s.rediscover))
+	mux.Handle("GET /v1/audit", s.allow(auth.ReadAudit, s.listAudit))
+	mux.Handle("GET /v1/audit/export", s.allow(auth.ReadAudit, s.exportAudit))
+	mux.Handle("GET /v1/users", s.allow(auth.ManageAccess, s.listUsers))
+	mux.Handle("PUT /v1/users/{id}/role", s.allow(auth.ManageAccess, s.setRole))
+	mux.Handle("GET /v1/tokens", s.allow(auth.ManageAccess, s.listTokens))
+	mux.Handle("POST /v1/tokens", s.allow(auth.ManageAccess, s.createToken))
+	mux.Handle("DELETE /v1/tokens/{id}", s.allow(auth.ManageAccess, s.revokeToken))
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
+
+	// Refuses changes sent by other websites using a signed-in browser.
+	csrf := http.NewCrossOriginProtection()
+	if err := csrf.AddTrustedOrigin(cfg.PublicURL.Scheme + "://" + cfg.PublicURL.Host); err != nil {
+		return nil, err
+	}
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusForbidden, "cross_origin", "Requests from other websites are not allowed.")
+	}))
+	return s.logged(csrf.Handler(mux)), nil
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// logged records requests without query strings, which can hold sign-in codes.
+func (s *Server) logged(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		recorder := &statusRecorder{w, http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", recorder.status,
+			"duration_ms", time.Since(start).Milliseconds())
+	})
+}
+
+type handler func(http.ResponseWriter, *http.Request, auth.Principal)
+
+// allow runs next only for a principal that holds the permission.
+func (s *Server) allow(permission auth.Permission, next handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if !who.Can(permission) {
+			s.audit(r.Context(), metadata.Entry{
+				Actor: who, Action: string(permission), Target: r.Method + " " + r.URL.Path,
+				Outcome: metadata.Denied, Detail: map[string]any{"role": who.Role},
+			})
+			writeError(w, http.StatusForbidden, "forbidden", "Your role does not allow this.")
+			return
+		}
+		next(w, r, who)
+	})
+}
+
+// authenticate writes the error response itself when it returns false.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
+	who, err := s.principal(r)
+	switch {
+	case errors.Is(err, metadata.ErrNotFound):
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "Sign in or send a valid API token.")
+		return who, false
+	case err != nil:
+		s.internalError(w, "authenticate", err)
+		return who, false
+	case !s.requests.allow(who):
+		tooManyRequests(w)
+		return who, false
+	}
+	return who, true
+}
+
+func (s *Server) principal(r *http.Request) (auth.Principal, error) {
+	// A request that names a token must not fall back to the browser session.
+	if header := r.Header.Get("Authorization"); header != "" {
+		token, ok := strings.CutPrefix(header, "Bearer ")
+		if !ok || !strings.HasPrefix(token, auth.TokenPrefix) {
+			return auth.Principal{}, metadata.ErrNotFound
+		}
+		return s.store.TokenPrincipal(r.Context(), token)
+	}
+	cookie, err := r.Cookie(s.cookieName("session"))
+	if err != nil {
+		return auth.Principal{}, metadata.ErrNotFound
+	}
+	return s.store.SessionPrincipal(r.Context(), cookie.Value)
+}
+
+func (s *Server) audit(ctx context.Context, e metadata.Entry) {
+	if err := s.store.Audit(context.WithoutCancel(ctx), e); err != nil {
+		s.log.Error("cannot write audit entry", "action", e.Action, "outcome", e.Outcome, "error", err)
+	}
+}
+
+// limiters rate-limits each principal separately. Only authenticated callers
+// get an entry, so the map stays as small as the list of users and tokens.
+type limiters struct {
+	limit rate.Limit
+	burst int
+	mu    sync.Mutex
+	byID  map[string]*rate.Limiter
+}
+
+func (l *limiters) allow(who auth.Principal) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byID == nil {
+		l.byID = map[string]*rate.Limiter{}
+	}
+	key := who.Kind + ":" + who.ID
+	if l.byID[key] == nil {
+		l.byID[key] = rate.NewLimiter(l.limit, l.burst)
+	}
+	return l.byID[key].Allow()
+}
+
+type errorBody struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	var body errorBody
+	body.Error.Code, body.Error.Message = code, message
+	writeJSON(w, status, body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func notFound(w http.ResponseWriter) {
+	writeError(w, http.StatusNotFound, "not_found", "Not found.")
+}
+
+func tooManyRequests(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Wait a few seconds and try again.")
+}
+
+func (s *Server) internalError(w http.ResponseWriter, doing string, err error) {
+	s.log.Error("request failed", "doing", doing, "error", err)
+	writeError(w, http.StatusInternalServerError, "internal", "Something went wrong. The control plane log has the details.")
+}
+
+// storeError reports an error from the store.
+func (s *Server) storeError(w http.ResponseWriter, doing string, err error) {
+	switch {
+	case errors.Is(err, metadata.ErrNotFound):
+		notFound(w)
+	case errors.Is(err, metadata.ErrNameTaken):
+		writeError(w, http.StatusConflict, "name_taken", "Another connection already has this name.")
+	case errors.Is(err, metadata.ErrLastAdmin):
+		writeError(w, http.StatusConflict, "last_admin", "Make someone else an admin first. There must always be one.")
+	default:
+		s.internalError(w, doing, err)
+	}
+}
+
+// decode reads a JSON body. Requiring the JSON content type also means an HTML
+// form can never submit one.
+func decode(w http.ResponseWriter, r *http.Request, into any) bool {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "content_type", "Send JSON with Content-Type: application/json.")
+		return false
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(into)
+	if err == nil {
+		if _, next := decoder.Token(); !errors.Is(next, io.EOF) {
+			err = errors.New("trailing data")
+		}
+	}
+	if err != nil {
+		// The parser's message may quote the input, which may hold a password.
+		writeError(w, http.StatusBadRequest, "invalid_json", "The request body is not valid.")
+		return false
+	}
+	return true
+}
+
+func invalid(w http.ResponseWriter, message string) {
+	writeError(w, http.StatusBadRequest, "invalid", message)
+}
+
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// pathID returns the {id} in the path, or writes a 404.
+func pathID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if !uuid.MatchString(id) {
+		notFound(w)
+		return "", false
+	}
+	return id, true
+}
+
+func (s *Server) adapters(w http.ResponseWriter, _ *http.Request, _ auth.Principal) {
+	writeJSON(w, http.StatusOK, map[string]any{"adapters": postgres.Adapters()})
+}

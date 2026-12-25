@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Runs a command against new PostgreSQL servers and a new identity provider,
+# then removes them. Each run has its own Compose project, so it cannot touch
+# development data.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+project="dbshift-test-$$"
+work=$(mktemp -d)
+compose() { docker compose --env-file /dev/null -p "$project" --profile lab -f deploy/compose/compose.yaml "$@"; }
+cleanup() {
+  compose down --volumes --timeout 2 >/dev/null 2>&1 || true
+  rm -r -- "$work"
+}
+trap cleanup EXIT
+
+set -a
+DBSHIFT_METADATA_PASSWORD=$(openssl rand -hex 24)
+DBSHIFT_LAB_POSTGRES_PASSWORD=$(openssl rand -hex 24)
+DBSHIFT_OIDC_CLIENT_SECRET=$(openssl rand -hex 24)
+DBSHIFT_LAB_USER_PASSWORD=$(openssl rand -hex 24)
+DBSHIFT_LAB_USER_PASSWORD_HASH=$(go run ./scripts/bcrypt <<<"$DBSHIFT_LAB_USER_PASSWORD")
+DBSHIFT_LAB_TLS_DIR="$work/tls"
+# Docker picks free ports. The identity provider's port is part of its URL, so
+# it is fixed, and so is the console's.
+DBSHIFT_METADATA_PORT=0
+DBSHIFT_LAB_SOURCE_PORT=0
+DBSHIFT_LAB_TARGET_PORT=0
+DBSHIFT_LAB_IDENTITY_PORT=15556
+DBSHIFT_CONSOLE_PORT=13000
+
+scripts/lab-certs.sh "$DBSHIFT_LAB_TLS_DIR"
+compose up --detach --wait --quiet-pull
+
+DBSHIFT_TEST_POSTGRES_URL="postgres://dbshift:${DBSHIFT_METADATA_PASSWORD}@$(compose port metadata 5432)/dbshift?sslmode=disable"
+DBSHIFT_TEST_SOURCE=$(compose port lab-source 5432)
+DBSHIFT_TEST_TARGET=$(compose port lab-target 5432)
+DBSHIFT_SECRET_KEY=$(openssl rand -base64 32)
+DBSHIFT_ALLOWED_DESTINATIONS="127.0.0.1/32:${DBSHIFT_TEST_SOURCE##*:},127.0.0.1/32:${DBSHIFT_TEST_TARGET##*:},127.0.0.1/32:$(compose port metadata 5432 | sed 's/.*://')"
+DBSHIFT_PUBLIC_URL="http://127.0.0.1:${DBSHIFT_CONSOLE_PORT}"
+DBSHIFT_OIDC_ISSUER="http://127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT}/dex"
+DBSHIFT_OIDC_CLIENT_ID=dbshift
+DBSHIFT_FIRST_ADMIN_SUBJECT=$(sed -n 's/^DBSHIFT_FIRST_ADMIN_SUBJECT=//p' .env.example)
+set +a
+"$@"

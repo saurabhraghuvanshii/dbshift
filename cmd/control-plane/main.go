@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,11 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/api"
 	"github.com/saurabhraghuvanshii/dbshift/internal/buildinfo"
 	"github.com/saurabhraghuvanshii/dbshift/internal/config"
+	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
 	"github.com/saurabhraghuvanshii/dbshift/internal/health"
 	"github.com/saurabhraghuvanshii/dbshift/internal/httpserver"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 )
 
 const usage = "usage: control-plane <serve|migrate|version>"
@@ -49,8 +53,8 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 	}
 }
 
-// serve starts even when the metadata database is down or not migrated;
-// /readyz reports that until it is fixed.
+// serve starts even when the metadata database or the identity provider is
+// down. /readyz reports on the database until it is fixed.
 func serve(ctx context.Context, log *slog.Logger) error {
 	addr, err := config.ListenAddr(os.Getenv, "DBSHIFT_CONTROL_PLANE_ADDR", "127.0.0.1:8080")
 	if err != nil {
@@ -64,12 +68,53 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	box, err := secret.NewBox(os.Getenv("DBSHIFT_SECRET_KEY"))
+	if err != nil {
+		return err
+	}
+	apiConfig, err := loadAPIConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return fmt.Errorf("metadata pool: %w", err)
 	}
 	defer pool.Close()
-	return httpserver.Run(ctx, addr, health.Handler("control-plane", log, metadata.Check(pool, len(migrations))), log)
+
+	apiConfig.Log, apiConfig.Store = log, metadata.NewStore(pool, box)
+	apiHandler, err := api.Handler(apiConfig)
+	if err != nil {
+		return fmt.Errorf("api: %w", err)
+	}
+	healthHandler := health.Handler("control-plane", log, metadata.Check(pool, len(migrations)))
+	mux := http.NewServeMux()
+	mux.Handle("/healthz", healthHandler)
+	mux.Handle("/readyz", healthHandler)
+	mux.Handle("/", apiHandler)
+	return httpserver.Run(ctx, addr, mux, log)
+}
+
+func loadAPIConfig(get config.Lookup) (api.Config, error) {
+	var cfg api.Config
+	issuer, err := config.WebURL(get, "DBSHIFT_OIDC_ISSUER")
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.PublicURL, err = config.WebURL(get, "DBSHIFT_PUBLIC_URL"); err != nil {
+		return cfg, err
+	}
+	if cfg.OIDC.ClientID, err = config.Required(get, "DBSHIFT_OIDC_CLIENT_ID"); err != nil {
+		return cfg, err
+	}
+	cfg.OIDC.Issuer = issuer.String()
+	cfg.OIDC.ClientSecret = secret.Value(get("DBSHIFT_OIDC_CLIENT_SECRET"))
+	cfg.OIDC.FirstAdminSubject = get("DBSHIFT_FIRST_ADMIN_SUBJECT")
+	cfg.Policy, err = destination.Parse(get("DBSHIFT_ALLOWED_DESTINATIONS"))
+	if err != nil {
+		return cfg, fmt.Errorf("DBSHIFT_ALLOWED_DESTINATIONS: %w", err)
+	}
+	return cfg, nil
 }
 
 func migrate(ctx context.Context, log *slog.Logger) error {

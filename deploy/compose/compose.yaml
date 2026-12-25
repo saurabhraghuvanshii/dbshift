@@ -1,13 +1,47 @@
-# Local lab only. Holds DBShift's own metadata, never a database being migrated.
+# Local lab only. Every port is bound to loopback.
 name: dbshift
 
+x-limits: &limits
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: 512m
+  pids_limit: 200
+
+x-lab-postgres: &lab-postgres
+  <<: *limits
+  image: postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+  profiles: [lab]
+  environment:
+    POSTGRES_PASSWORD: ${DBSHIFT_LAB_POSTGRES_PASSWORD:?run make bootstrap to complete .env}
+    POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+  # PostgreSQL insists on owning its key, so copy it before starting.
+  entrypoint:
+    - sh
+    - -euc
+    - |
+      install -d -o postgres -m 700 /tls
+      install -o postgres -m 600 /lab-tls/server.key /tls/server.key
+      install -o postgres -m 644 /lab-tls/server.crt /tls/server.crt
+      exec docker-entrypoint.sh postgres -c wal_level=logical \
+        -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+  configs:
+    - source: lab-role
+      target: /docker-entrypoint-initdb.d/role.sql
+  healthcheck:
+    test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+    interval: 1s
+    timeout: 3s
+    retries: 60
+
 services:
+  # DBShift's own data. Never a source or target.
   metadata:
+    <<: *limits
     image: postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     environment:
       POSTGRES_USER: dbshift
       POSTGRES_DB: dbshift
-      POSTGRES_PASSWORD: ${DBSHIFT_METADATA_PASSWORD:?run make bootstrap to create .env}
+      POSTGRES_PASSWORD: ${DBSHIFT_METADATA_PASSWORD:?run make bootstrap to complete .env}
       # initdb would otherwise trust every connection made inside the container.
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
     ports:
@@ -20,10 +54,64 @@ services:
       interval: 1s
       timeout: 3s
       retries: 60
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 512m
-    pids_limit: 200
+
+  # LAB ONLY: made-up people who share one password.
+  identity:
+    <<: *limits
+    image: dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    command: [dex, serve, /etc/dex/lab.yaml]
+    ports:
+      - 127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT:-5556}:5556
+    configs:
+      - source: identity
+        target: /etc/dex/lab.yaml
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:5556/dex/healthz]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  lab-source:
+    <<: *lab-postgres
+    ports:
+      - 127.0.0.1:${DBSHIFT_LAB_SOURCE_PORT:-55441}:5432
+    volumes:
+      - ${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z
+      - lab-source:/var/lib/postgresql
+
+  lab-target:
+    <<: *lab-postgres
+    ports:
+      - 127.0.0.1:${DBSHIFT_LAB_TARGET_PORT:-55442}:5432
+    volumes:
+      - ${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z
+      - lab-target:/var/lib/postgresql
+
+configs:
+  lab-role:
+    content: |
+      -- The role DBShift connects as: not a superuser.
+      \getenv password POSTGRES_PASSWORD
+      CREATE ROLE dbshift LOGIN REPLICATION PASSWORD :'password';
+  identity:
+    content: |
+      issuer: http://127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT:-5556}/dex
+      storage: { type: memory }
+      web: { http: 0.0.0.0:5556 }
+      oauth2: { skipApprovalScreen: true }
+      staticClients:
+        - id: dbshift
+          name: DBShift (local lab)
+          secret: ${DBSHIFT_OIDC_CLIENT_SECRET:?run make bootstrap to complete .env}
+          redirectURIs: ["http://127.0.0.1:${DBSHIFT_CONSOLE_PORT:-3000}/auth/callback"]
+      enablePasswordDB: true
+      staticPasswords:
+        - { email: admin@lab.invalid, username: Lab Admin, userID: 00000000-0000-4000-8000-000000000001, hash: "${DBSHIFT_LAB_USER_PASSWORD_HASH:?run make bootstrap to complete .env}" }
+        - { email: operator@lab.invalid, username: Lab Operator, userID: 00000000-0000-4000-8000-000000000002, hash: "${DBSHIFT_LAB_USER_PASSWORD_HASH}" }
+        - { email: approver@lab.invalid, username: Lab Approver, userID: 00000000-0000-4000-8000-000000000003, hash: "${DBSHIFT_LAB_USER_PASSWORD_HASH}" }
+        - { email: viewer@lab.invalid, username: Lab Viewer, userID: 00000000-0000-4000-8000-000000000004, hash: "${DBSHIFT_LAB_USER_PASSWORD_HASH}" }
 
 volumes:
   metadata:
+  lab-source:
+  lab-target:
