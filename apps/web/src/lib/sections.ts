@@ -14,7 +14,6 @@ export const sections: readonly Section[] = [
   {
     slug: "migrations",
     title: "Migrations",
-    planned: { summary: "Plan, approve and follow migrations.", phase: 4 },
   },
   {
     slug: "gateway",

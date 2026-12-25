@@ -27,15 +27,17 @@ type Permission string
 const (
 	ReadConnections  Permission = "connections:read"
 	WriteConnections Permission = "connections:write"
+	ReadMigrations   Permission = "migrations:read"
+	WriteMigrations  Permission = "migrations:write"
 	ReadAudit        Permission = "audit:read"
 	ManageAccess     Permission = "access:manage"
 )
 
 var granted = map[Role][]Permission{
-	Viewer:   {ReadConnections},
-	Operator: {ReadConnections, WriteConnections},
-	Approver: {ReadConnections, ReadAudit},
-	Admin:    {ReadConnections, WriteConnections, ReadAudit, ManageAccess},
+	Viewer:   {ReadConnections, ReadMigrations},
+	Operator: {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations},
+	Approver: {ReadConnections, ReadMigrations, ReadAudit},
+	Admin:    {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ReadAudit, ManageAccess},
 }
 
 // Permissions lists what a role may do.

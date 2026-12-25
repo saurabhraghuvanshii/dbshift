@@ -19,9 +19,15 @@ var (
 	ErrNotFound  = errors.New("not found")
 	ErrNameTaken = errors.New("name is already in use")
 	ErrLastAdmin = errors.New("the last admin cannot lose the admin role")
+	ErrInUse     = errors.New("record is used by another record")
+	// ErrWrongPurpose means a plan's connections are not a source and a target.
+	ErrWrongPurpose = errors.New("connection has the wrong purpose")
 )
 
-const uniqueViolation = "23505"
+const (
+	uniqueViolation     = "23505"
+	foreignKeyViolation = "23503"
+)
 
 // Store reads and writes DBShift's own records. Every change is committed
 // together with its audit entry, or not at all.
@@ -125,6 +131,8 @@ func translate(err error) error {
 		return ErrNotFound
 	case errors.As(err, &pgErr) && pgErr.Code == uniqueViolation:
 		return ErrNameTaken
+	case errors.As(err, &pgErr) && pgErr.Code == foreignKeyViolation:
+		return ErrInUse
 	}
 	return err
 }

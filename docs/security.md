@@ -8,12 +8,29 @@ People sign in through your OpenID Connect provider. DBShift decides what they m
 | ----------------------------------------- | ------ | -------- | -------- | ----- |
 | See connections                           | ✓      | ✓        | ✓        | ✓     |
 | Add, change, check and delete connections |        | ✓        |          | ✓     |
+| See migration plans and reports           | ✓      | ✓        | ✓        | ✓     |
+| Create, check and delete migration plans  |        | ✓        |          | ✓     |
 | Read and export the audit log             |        |          | ✓        | ✓     |
 | Manage roles and API tokens               |        |          |          | ✓     |
 
 Role changes apply to the next request. The last admin cannot be removed. Sessions end after 8 hours or at sign-out.
 
 **First admin:** set `DBSHIFT_FIRST_ADMIN_SUBJECT` to that person's OIDC subject. To find it, have them sign in once: the "no access" page shows it. The setting is ignored while any admin exists.
+
+### Use Google
+
+1. In Google Cloud Console, create an OAuth client of type **Web application**. Add the redirect URI `http://127.0.0.1:3000/auth/callback`, or your `DBSHIFT_PUBLIC_URL` followed by `/auth/callback`.
+2. Set these in `.env`, then restart `make dev`:
+
+   ```sh
+   DBSHIFT_OIDC_ISSUER=https://accounts.google.com
+   DBSHIFT_OIDC_CLIENT_ID=<client ID>
+   DBSHIFT_OIDC_CLIENT_SECRET=<client secret>
+   ```
+
+If the lab admin already exists, sign in as them before restarting and keep that window open. Sign in with Google in a private window, then use the first window to make that person an admin. Afterwards, remove the lab admin's role.
+
+Anyone your Google consent screen allows can sign in, but they see nothing until an admin gives them a role. For a company, set the consent screen to **Internal**.
 
 ## API tokens
 
@@ -35,7 +52,7 @@ DBShift checks the address it is about to connect to, after DNS. Link-local addr
 - Passwords are encrypted with `DBSHIFT_SECRET_KEY` and never returned by the API. Changing a connection requires the password again, so nobody can redirect a saved password to another server.
 - Back up `DBSHIFT_SECRET_KEY` separately from the database. Without it, saved passwords are lost.
 - TLS always verifies the certificate and host name. Unencrypted connections are possible only to the machine DBShift runs on.
-- Give DBShift a role with `LOGIN` and `REPLICATION`, not a superuser.
+- Give DBShift a role with `LOGIN` and `REPLICATION`, not a superuser. [Compatibility checks](compatibility.md) lists what else it needs.
 
 ## Audit log
 

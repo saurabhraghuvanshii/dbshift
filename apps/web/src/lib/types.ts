@@ -1,18 +1,27 @@
 export type Role = "viewer" | "operator" | "approver" | "admin";
 
 export const roles: readonly { value: Role; title: string; can: string }[] = [
-  { value: "viewer", title: "Viewer", can: "See connections" },
-  { value: "operator", title: "Operator", can: "See and change connections" },
+  { value: "viewer", title: "Viewer", can: "See connections and migrations" },
+  {
+    value: "operator",
+    title: "Operator",
+    can: "See and change connections and migrations",
+  },
   {
     value: "approver",
     title: "Approver",
-    can: "See connections and the audit log",
+    can: "See connections, migrations and the audit log",
   },
   { value: "admin", title: "Admin", can: "Everything, including access" },
 ];
 
 export type Permission =
-  "connections:read" | "connections:write" | "audit:read" | "access:manage";
+  | "connections:read"
+  | "connections:write"
+  | "migrations:read"
+  | "migrations:write"
+  | "audit:read"
+  | "access:manage";
 
 export type Me = {
   id: string;
@@ -91,4 +100,43 @@ export type Token = {
   created_by: string;
   expires_at: string;
   revoked_at: string | null;
+};
+
+export type Check = {
+  id: string;
+  status: "pass" | "warning" | "blocker";
+  title: string;
+  detail: string;
+  fix: string;
+  evidence: string[];
+};
+
+export type Report = {
+  verdict: "compatible" | "blocked";
+  source_version: string;
+  target_version: string;
+  databases: string[];
+  capacity: {
+    data_bytes: number | null;
+    databases: number;
+    tables: number;
+    largest_table: string;
+    largest_bytes: number;
+  };
+  checks: Check[];
+};
+
+export type Migration = {
+  id: string;
+  name: string;
+  strategy: "physical" | "logical";
+  source_id: string;
+  source_name: string;
+  target_id: string;
+  target_name: string;
+  databases: string[];
+  created_at: string;
+  report: Report | null;
+  reported_at: string | null;
+  report_stale: boolean;
 };

@@ -87,12 +87,35 @@ services:
       - ${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z
       - lab-target:/var/lib/postgresql
 
+  # Older and newer servers, used only by the integration tests.
+  lab-15:
+    <<: *lab-postgres
+    image: postgres:15.20-alpine3.25@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+    profiles: [versions]
+    ports: ["127.0.0.1:0:5432"]
+    volumes: ["${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z"]
+  lab-16:
+    <<: *lab-postgres
+    image: postgres:16.16-alpine3.25@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    profiles: [versions]
+    ports: ["127.0.0.1:0:5432"]
+    volumes: ["${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z"]
+  lab-17:
+    <<: *lab-postgres
+    image: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    profiles: [versions]
+    ports: ["127.0.0.1:0:5432"]
+    volumes: ["${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z"]
+  lab-19:
+    <<: *lab-postgres
+    image: postgres:19.0-alpine3.25@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+    profiles: [versions]
+    ports: ["127.0.0.1:0:5432"]
+    volumes: ["${DBSHIFT_LAB_TLS_DIR:-../../.local/lab-tls}:/lab-tls:ro,z"]
+
 configs:
   lab-role:
-    content: |
-      -- The role DBShift connects as: not a superuser.
-      \getenv password POSTGRES_PASSWORD
-      CREATE ROLE dbshift LOGIN REPLICATION PASSWORD :'password';
+    file: lab-role.sql
   identity:
     content: |
       issuer: http://127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT:-5556}/dex

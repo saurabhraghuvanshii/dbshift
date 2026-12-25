@@ -38,7 +38,7 @@ test("every sidebar page opens and unbuilt ones say so", async ({ page }) => {
   await signIn(page, "admin");
   const links = page.getByRole("navigation", { name: "Main" }).locator("a");
   await expect(links).toHaveCount(12);
-  const built = ["Connections", "Audit", "Settings"];
+  const built = ["Connections", "Migrations", "Audit", "Settings"];
   for (const link of (await links.all()).slice(1)) {
     const title = await link.innerText();
     await link.click();

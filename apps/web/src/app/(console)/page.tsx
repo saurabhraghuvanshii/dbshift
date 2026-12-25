@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Status } from "@/components/status";
 import { currentHealth } from "@/lib/current-health";
 
@@ -56,8 +57,12 @@ export default async function OverviewPage() {
           Migrations
         </h2>
         <p className="border-line bg-panel text-secondary mt-3 rounded-lg border p-4 text-sm">
-          Migrations are not available yet. Writer authority, lag and activity
-          will appear here once they can be measured.
+          You can{" "}
+          <Link href="/migrations" className="underline">
+            plan a migration and check it
+          </Link>
+          , but not run one yet. Writer authority, lag and activity will appear
+          here once they can be measured.
         </p>
       </section>
     </>

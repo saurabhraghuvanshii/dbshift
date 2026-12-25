@@ -6,7 +6,7 @@ LDFLAGS := -X github.com/saurabhraghuvanshii/dbshift/internal/buildinfo.Version=
 GO_DIRS := cmd internal scripts tests
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
 
-.PHONY: help bootstrap dev db-up db-down lab-up migrate build build-go build-web fmt fmt-check \
+.PHONY: help bootstrap dev db-up db-down lab-up lab-fixtures migrate build build-go build-web fmt fmt-check \
 	lint typecheck test-unit test-integration test-e2e audit ci
 
 help: ## Show available commands
@@ -27,12 +27,17 @@ db-down: ## Stop all containers and keep their data
 lab-up: ## Start a disposable source and target PostgreSQL
 	scripts/lab-certs.sh .local/lab-tls
 	$(COMPOSE) --profile lab up --detach --wait
+	@for server in lab-source lab-target; do scripts/lab-psql.sh $$server --quiet <deploy/compose/lab-role.sql || exit 1; done
 	@echo "Source 127.0.0.1:55441 and target 127.0.0.1:55442, unless .env says otherwise"
 	@echo "Database postgres, user dbshift, password DBSHIFT_LAB_POSTGRES_PASSWORD from .env"
 	@echo "CA certificate: .local/lab-tls/ca.crt"
 
 migrate: ## Apply pending metadata migrations
 	scripts/migrate.sh
+
+lab-fixtures: ## Add example databases to the lab source, some deliberately incompatible
+	scripts/lab-psql.sh lab-source --quiet <tests/fixtures/source.sql
+	@echo "Added fixture_ready and fixture_incompatible to the lab source"
 
 build: build-go build-web ## Build everything
 

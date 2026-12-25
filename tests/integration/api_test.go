@@ -387,6 +387,11 @@ func TestRolesAreEnforced(t *testing.T) {
 		{"PUT", "/v1/connections/" + none, "operator admin"},
 		{"DELETE", "/v1/connections/" + none, "operator admin"},
 		{"POST", "/v1/connections/" + none + "/discover", "operator admin"},
+		{"GET", "/v1/migrations", "viewer operator approver admin"},
+		{"GET", "/v1/migrations/" + none, "viewer operator approver admin"},
+		{"POST", "/v1/migrations", "operator admin"},
+		{"DELETE", "/v1/migrations/" + none, "operator admin"},
+		{"POST", "/v1/migrations/" + none + "/preflight", "operator admin"},
 		{"GET", "/v1/audit", "approver admin"},
 		{"GET", "/v1/audit/export", "approver admin"},
 		{"GET", "/v1/users", "admin"},
@@ -408,8 +413,8 @@ func TestRolesAreEnforced(t *testing.T) {
 			}
 		}
 	}
-	if n := s.count("SELECT count(*) FROM dbshift.audit_log WHERE outcome = 'denied' AND actor_label = 'v@test.invalid'"); n != 11 {
-		t.Errorf("viewer: %d refusals audited, want 11", n)
+	if n := s.count("SELECT count(*) FROM dbshift.audit_log WHERE outcome = 'denied' AND actor_label = 'v@test.invalid'"); n != 14 {
+		t.Errorf("viewer: %d refusals audited, want 14", n)
 	}
 }
 

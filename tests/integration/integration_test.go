@@ -66,7 +66,7 @@ func newDatabase(t *testing.T) string {
 
 func connect(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), databaseURL)
+	conn, err := pgx.Connect(context.WithoutCancel(t.Context()), databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +78,14 @@ func exec1(t *testing.T, conn *pgx.Conn, sql string) {
 	t.Helper()
 	if _, err := conn.Exec(t.Context(), sql); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// exec1Background is exec1 for cleanup, when the test's context has ended.
+func exec1Background(t *testing.T, conn *pgx.Conn, sql string) {
+	t.Helper()
+	if _, err := conn.Exec(context.Background(), sql); err != nil {
+		t.Error(err)
 	}
 }
 

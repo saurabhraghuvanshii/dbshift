@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 project="dbshift-test-$$"
 work=$(mktemp -d)
-compose() { docker compose --env-file /dev/null -p "$project" --profile lab -f deploy/compose/compose.yaml "$@"; }
+compose() { docker compose --env-file /dev/null -p "$project" --profile lab ${DBSHIFT_TEST_VERSIONS:+--profile versions} -f deploy/compose/compose.yaml "$@"; }
 cleanup() {
   compose down --volumes --timeout 2 >/dev/null 2>&1 || true
   rm -r -- "$work"
@@ -37,6 +37,13 @@ DBSHIFT_TEST_SOURCE=$(compose port lab-source 5432)
 DBSHIFT_TEST_TARGET=$(compose port lab-target 5432)
 DBSHIFT_SECRET_KEY=$(openssl rand -base64 32)
 DBSHIFT_ALLOWED_DESTINATIONS="127.0.0.1/32:${DBSHIFT_TEST_SOURCE##*:},127.0.0.1/32:${DBSHIFT_TEST_TARGET##*:},127.0.0.1/32:$(compose port metadata 5432 | sed 's/.*://')"
+if [[ -n "${DBSHIFT_TEST_VERSIONS:-}" ]]; then
+  for version in 15 16 17 19; do
+    address=$(compose port "lab-$version" 5432)
+    declare "DBSHIFT_TEST_PG${version}=$address"
+    DBSHIFT_ALLOWED_DESTINATIONS+=",127.0.0.1/32:${address##*:}"
+  done
+fi
 DBSHIFT_PUBLIC_URL="http://127.0.0.1:${DBSHIFT_CONSOLE_PORT}"
 DBSHIFT_OIDC_ISSUER="http://127.0.0.1:${DBSHIFT_LAB_IDENTITY_PORT}/dex"
 DBSHIFT_OIDC_CLIENT_ID=dbshift

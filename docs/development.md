@@ -2,15 +2,20 @@
 
 ## Layout
 
-| Path                                                        | Contents                                                 |
-| ----------------------------------------------------------- | -------------------------------------------------------- |
-| `cmd/control-plane`                                         | API process and metadata migrations                      |
-| `cmd/gateway`                                               | Data plane process; must not depend on the control plane |
-| `internal/metadata`                                         | Metadata database access and SQL migrations              |
-| `internal/health`, `internal/httpserver`, `internal/config` | Shared service code                                      |
-| `apps/web`                                                  | Next.js console                                          |
-| `deploy/compose`                                            | Local metadata database                                  |
-| `tests/integration`, `tests/e2e`                            | Tests against real processes and PostgreSQL              |
+| Path                                                        | Contents                                                   |
+| ----------------------------------------------------------- | ---------------------------------------------------------- |
+| `cmd/control-plane`                                         | API process and metadata migrations                        |
+| `cmd/gateway`                                               | Data plane process; must not depend on the control plane   |
+| `internal/api`, `internal/auth`                             | HTTP API, sign-in, roles and permissions                   |
+| `internal/metadata`                                         | Metadata database access and SQL migrations                |
+| `internal/postgres`                                         | Reads facts from source and target servers                 |
+| `internal/preflight`                                        | Compatibility rules; makes no connections itself           |
+| `internal/destination`, `internal/secret`                   | Destination allowlist; encryption of stored passwords      |
+| `internal/health`, `internal/httpserver`, `internal/config` | Shared service code                                        |
+| `apps/web`                                                  | Next.js console                                            |
+| `deploy/compose`                                            | Local metadata database, identity provider and lab servers |
+| `tests/integration`, `tests/e2e`                            | Tests against real processes and PostgreSQL                |
+| `tests/fixtures`                                            | Made-up databases for tests and the lab                    |
 
 ## Settings
 
@@ -54,11 +59,11 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | Command                 | What it does                                                      |
 | ----------------------- | ----------------------------------------------------------------- |
 | `make test-unit`        | Go tests with the race detector, and console unit tests           |
-| `make test-integration` | Built programs against a disposable PostgreSQL                    |
+| `make test-integration` | Programs and API against disposable PostgreSQL servers            |
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15556, 18080 and 18081, so run only one at a time.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15556, 18080 and 18081, so run only one at a time. Both need `psql`. The integration tests also start PostgreSQL 15, 16, 17 and 19.
 
 ## Troubleshooting
 

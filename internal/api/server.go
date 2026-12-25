@@ -70,6 +70,11 @@ func Handler(cfg Config) (http.Handler, error) {
 	mux.Handle("PUT /v1/connections/{id}", s.allow(auth.WriteConnections, s.replaceConnection))
 	mux.Handle("DELETE /v1/connections/{id}", s.allow(auth.WriteConnections, s.deleteConnection))
 	mux.Handle("POST /v1/connections/{id}/discover", s.allow(auth.WriteConnections, s.rediscover))
+	mux.Handle("GET /v1/migrations", s.allow(auth.ReadMigrations, s.listMigrations))
+	mux.Handle("POST /v1/migrations", s.allow(auth.WriteMigrations, s.createMigration))
+	mux.Handle("GET /v1/migrations/{id}", s.allow(auth.ReadMigrations, s.getMigration))
+	mux.Handle("DELETE /v1/migrations/{id}", s.allow(auth.WriteMigrations, s.deleteMigration))
+	mux.Handle("POST /v1/migrations/{id}/preflight", s.allow(auth.WriteMigrations, s.runPreflight))
 	mux.Handle("GET /v1/audit", s.allow(auth.ReadAudit, s.listAudit))
 	mux.Handle("GET /v1/audit/export", s.allow(auth.ReadAudit, s.exportAudit))
 	mux.Handle("GET /v1/users", s.allow(auth.ManageAccess, s.listUsers))
@@ -236,7 +241,11 @@ func (s *Server) storeError(w http.ResponseWriter, doing string, err error) {
 	case errors.Is(err, metadata.ErrNotFound):
 		notFound(w)
 	case errors.Is(err, metadata.ErrNameTaken):
-		writeError(w, http.StatusConflict, "name_taken", "Another connection already has this name.")
+		writeError(w, http.StatusConflict, "name_taken", "This name is already in use.")
+	case errors.Is(err, metadata.ErrInUse):
+		writeError(w, http.StatusConflict, "in_use", "A migration plan uses this connection. Delete the plan first.")
+	case errors.Is(err, metadata.ErrWrongPurpose):
+		writeError(w, http.StatusConflict, "wrong_purpose", "A plan needs one source connection and one target connection.")
 	case errors.Is(err, metadata.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "last_admin", "Make someone else an admin first. There must always be one.")
 	default:

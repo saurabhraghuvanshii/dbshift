@@ -1,6 +1,6 @@
 # ADR 0002: Access and connections
 
-Status: proposed, awaiting owner review of Phase 02. Date: 2026-12-25.
+Status: accepted with Phase 02. Date: 2026-12-25.
 
 ## Decisions
 

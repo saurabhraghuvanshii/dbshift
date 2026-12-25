@@ -132,27 +132,34 @@ func Discover(ctx context.Context, policy destination.Policy, params Params) (*D
 	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
 	defer cancel()
 
-	cfg, err := params.config(policy)
-	if err != nil {
-		return nil, &Problem{"invalid_settings", "The connection settings are not valid.", err}
-	}
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return nil, explain(err)
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-
 	var found *Discovery
-	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := inspect(ctx, policy, params, func(tx pgx.Tx) (err error) {
 		found, err = read(ctx, tx)
 		return err
 	})
 	if err != nil {
-		return nil, explain(err)
+		return nil, err
 	}
-	_, found.TLS = conn.PgConn().Conn().(*tls.Conn)
-	found.Findings = findings(found)
 	return found, nil
+}
+
+// inspect runs fn in a read-only transaction. Failures are returned as *Problem.
+func inspect(ctx context.Context, policy destination.Policy, params Params, fn func(pgx.Tx) error) error {
+	cfg, err := params.config(policy)
+	if err != nil {
+		return &Problem{"invalid_settings", "The connection settings are not valid.", err}
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return explain(err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	// One snapshot, so that facts read by separate queries agree.
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
+	if err := pgx.BeginTxFunc(ctx, conn, options, fn); err != nil {
+		return explain(err)
+	}
+	return nil
 }
 
 func read(ctx context.Context, tx pgx.Tx) (*Discovery, error) {
@@ -193,6 +200,8 @@ func read(ctx context.Context, tx pgx.Tx) (*Discovery, error) {
 		databases, d.DatabasesTruncated = databases[:maxDatabases], true
 	}
 	d.Databases = append(d.Databases, databases...)
+	_, d.TLS = tx.Conn().PgConn().Conn().(*tls.Conn)
+	d.Findings = findings(d)
 	return d, nil
 }
 

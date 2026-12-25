@@ -3,14 +3,14 @@ package auth
 import "testing"
 
 func TestPermissions(t *testing.T) {
-	all := []Permission{ReadConnections, WriteConnections, ReadAudit, ManageAccess}
+	all := []Permission{ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ReadAudit, ManageAccess}
 	want := map[Role][]bool{
-		"":        {false, false, false, false},
-		"unknown": {false, false, false, false},
-		Viewer:    {true, false, false, false},
-		Operator:  {true, true, false, false},
-		Approver:  {true, false, true, false},
-		Admin:     {true, true, true, true},
+		"":        {false, false, false, false, false, false},
+		"unknown": {false, false, false, false, false, false},
+		Viewer:    {true, false, true, false, false, false},
+		Operator:  {true, true, true, true, false, false},
+		Approver:  {true, false, true, false, true, false},
+		Admin:     {true, true, true, true, true, true},
 	}
 	for role, expected := range want {
 		for i, permission := range all {

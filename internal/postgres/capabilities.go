@@ -32,7 +32,7 @@ func Adapters() []Adapter {
 	return []Adapter{
 		{AdapterName, "PostgreSQL (self-managed)", []Capability{
 			{"discover", Available, 2},
-			{"preflight", Planned, 3},
+			{"preflight", Available, 3},
 			{"bootstrap", Planned, 5},
 			{"observe_progress", Planned, 5},
 			{"verify_barrier", Planned, 11},
