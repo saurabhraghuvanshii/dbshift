@@ -20,18 +20,18 @@ import (
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
+	"github.com/saurabhraghuvanshii/dbshift/internal/live"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
-	"github.com/saurabhraghuvanshii/dbshift/internal/physical"
+	"github.com/saurabhraghuvanshii/dbshift/internal/pgtools"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
-	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
 func newScanner(pool *pgxpool.Pool) (scan.Scanner, error) {
 	box, boxErr := secret.NewBox(os.Getenv("DBSHIFT_SECRET_KEY"))
 	policy, policyErr := destination.Parse(os.Getenv("DBSHIFT_ALLOWED_DESTINATIONS"))
-	return scan.Scanner{Store: metadata.NewStore(pool, box), Policy: policy, Agents: agents(policy)}, errors.Join(boxErr, policyErr)
+	return scan.Scanner{Store: metadata.NewStore(pool, box), Policy: policy, Agents: agents(policy), Tools: pgtools.Tools{Policy: policy}}, errors.Join(boxErr, policyErr)
 }
 
 func agents(policy destination.Policy) *agent.Client {
@@ -44,9 +44,8 @@ func agents(policy destination.Policy) *agent.Client {
 // workerConfig is what ships, only more impatient.
 func workerConfig(scanner scan.Scanner) worker.Config {
 	return worker.Config{
-		Store: scanner.Store, Poll: 20 * time.Millisecond,
-		Steps:   worker.Steps{workflow.DryRun: worker.DryRunSteps(scanner), workflow.Live: physical.Steps(scanner)},
-		Cleanup: map[workflow.Mode]func(context.Context, worker.Op) error{workflow.Live: physical.Cleanup(scanner)},
+		Store: scanner.Store, Poll: 20 * time.Millisecond, Watch: time.Second,
+		Steps: live.Steps(scanner), Cleanup: live.Cleanup(scanner),
 	}
 }
 
@@ -103,7 +102,7 @@ func (p planned) wait(state, gate string, limit time.Duration) map[string]any {
 		if run["state"] == state && run["needs_approval"] == gate {
 			return run
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(75 * time.Millisecond) // the API allows 20 requests a second
 	}
 	p.t.Fatalf("run is at %v waiting for %q, last error %v; want %s %q", run["state"], run["needs_approval"], run["last_error"], state, gate)
 	return nil
@@ -174,7 +173,6 @@ func TestRunFailsOnBlockersAndCanBeAborted(t *testing.T) {
 	s.work()
 	admin := s.admin()
 	plan := admin.plan("DBSHIFT_TEST_SOURCE", "DBSHIFT_TEST_TARGET", "logical", "gone")
-	plan.act(admin, 409, "not_available", "start", map[string]any{"mode": "live"}) // logical
 	plan.act(admin, 202, "", "start", map[string]any{"mode": "dry_run"})
 	if run := plan.until("FAILED", ""); !strings.Contains(run["last_error"].(string), "blockers") {
 		t.Errorf("last error %v", run["last_error"])

@@ -24,9 +24,9 @@ issue() { # CA directory, file without extension, name, extensions
 }
 
 ca "$tls" "DBShift lab CA"
-# The target reaches the source by its name in the lab network.
-if ! valid "$tls/server.crt" || ! openssl x509 -noout -ext subjectAltName -in "$tls/server.crt" | grep -q lab-source; then
-  issue "$tls" "$tls/server" "DBShift lab database" 'subjectAltName=IP:127.0.0.1,DNS:lab-source\n'
+# A target reaches a source by its name in the lab network.
+if ! valid "$tls/server.crt" || ! openssl x509 -noout -ext subjectAltName -in "$tls/server.crt" | grep -q lab-19; then
+  issue "$tls" "$tls/server" "DBShift lab database" 'subjectAltName=IP:127.0.0.1,DNS:lab-source,DNS:lab-15,DNS:lab-16,DNS:lab-17,DNS:lab-19\n'
 fi
 
 ca "$agent" "DBShift lab agent CA"

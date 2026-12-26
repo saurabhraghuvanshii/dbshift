@@ -66,7 +66,7 @@ func (p Preflight) Run(ctx context.Context, op Op) (Outcome, error) {
 		}
 		return Outcome{}, err
 	}
-	if p.Mode == workflow.Live && found.Target.AgentAddress == "" {
+	if p.Mode == workflow.Live && plan.Strategy == preflight.Physical && found.Target.AgentAddress == "" {
 		return Outcome{}, &Failure{Message: "The target connection has no agent address, so DBShift cannot replace its data.", Permanent: true}
 	}
 	report := found.Report
@@ -88,4 +88,30 @@ func (p Preflight) Run(ctx context.Context, op Op) (Outcome, error) {
 			Target: server(found.Target, report.TargetVersion, report.TargetSystem),
 		},
 	}, nil
+}
+
+// CheckAgain repeats the preflight right before a target is changed, because
+// the approval may be old. It ignores the named checks.
+func CheckAgain(ctx context.Context, s scan.Scanner, op Op, subject workflow.Subject, ignore ...string) error {
+	plan, err := s.Store.Migration(ctx, op.MigrationID)
+	if err != nil {
+		return err
+	}
+	found, err := s.Check(ctx, plan)
+	if err != nil {
+		var server *scan.ServerError
+		if errors.As(err, &server) {
+			return &Failure{Message: server.Message(), Err: err}
+		}
+		return err
+	}
+	if found.Report.SourceSystem != subject.Source.SystemIdentifier || found.Report.TargetSystem != subject.Target.SystemIdentifier {
+		return Permanent("A server is no longer the one that was approved.")
+	}
+	for _, check := range found.Report.Checks {
+		if check.Status == preflight.Blocker && !slices.Contains(ignore, check.ID) {
+			return Permanent("Something changed since the checks passed: " + check.Title + ".")
+		}
+	}
+	return nil
 }

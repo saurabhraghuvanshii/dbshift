@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
+	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
@@ -91,10 +92,13 @@ type Claim struct {
 	Lease
 	MigrationID    string
 	Mode           workflow.Mode
+	Strategy       preflight.Strategy
 	State          workflow.State
 	NeedsApproval  workflow.Gate
 	AbortRequested bool
 	AbortForced    bool
+	// Approved means that NeedsApproval has been given.
+	Approved bool
 }
 
 // An approval counts only while it is fresh, unused, for this exact plan, and
@@ -104,20 +108,23 @@ const validApproval = `
 	WHERE a.run_id = r.id AND a.gate = r.needs_approval AND a.plan_hash = r.plan_hash
 	  AND a.used_at IS NULL AND a.expires_at > now()`
 
-// ClaimRun leases a run that has something to do. It returns nil if there is none.
+// ClaimRun leases a run that has something to do. It returns nil if there is
+// none. A live run that waits at READY must be looked at again and again,
+// because people rely on its replication until the cutover.
 func (s *Store) ClaimRun(ctx context.Context, owner string, lease time.Duration) (*Claim, error) {
 	c := &Claim{Lease: Lease{Owner: owner}}
 	err := s.pool.QueryRow(ctx, `
-		UPDATE dbshift.runs SET lease_token = lease_token + 1, lease_owner = $2, lease_expires_at = now() + $3::interval
-		WHERE id = (
+		UPDATE dbshift.runs r SET lease_token = lease_token + 1, lease_owner = $2, lease_expires_at = now() + $3::interval
+		WHERE r.id = (
 			SELECT r.id FROM dbshift.runs r
 			WHERE r.finished_at IS NULL AND r.lease_expires_at <= now() AND r.next_attempt_at <= now() AND (r.abort_requested OR (
 				r.state <> 'NEEDS_INTERVENTION'
-				AND (r.needs_approval = '' OR EXISTS (SELECT `+validApproval+`))))
+				AND (r.needs_approval = '' OR r.mode = 'live' AND r.state = 'READY' OR EXISTS (SELECT `+validApproval+`))))
 			ORDER BY r.next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING id::text, lease_token, migration_id::text, mode, state, needs_approval, abort_requested, abort_forced`,
+		RETURNING r.id::text, r.lease_token, r.migration_id::text, r.mode, (SELECT strategy FROM dbshift.migrations WHERE id = r.migration_id),
+			r.state, r.needs_approval, r.abort_requested, r.abort_forced, EXISTS (SELECT `+validApproval+`)`,
 		auth.RolesWith(auth.ApproveMigrations), owner, lease).Scan(
-		&c.RunID, &c.Token, &c.MigrationID, &c.Mode, &c.State, &c.NeedsApproval, &c.AbortRequested, &c.AbortForced)
+		&c.RunID, &c.Token, &c.MigrationID, &c.Mode, &c.Strategy, &c.State, &c.NeedsApproval, &c.AbortRequested, &c.AbortForced, &c.Approved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -261,9 +268,24 @@ func (s *Store) RetryStep(ctx context.Context, l Lease, message string, after ti
 	})
 }
 
-// GiveUp stops a run whose step cannot be finished.
+// Rest releases a run that waits, and has it looked at again later.
+func (s *Store) Rest(ctx context.Context, l Lease, after time.Duration) error {
+	return s.leased(ctx, l, func(tx pgx.Tx, r runRow) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE dbshift.runs r SET next_attempt_at = CASE WHEN abort_requested OR EXISTS (SELECT `+validApproval+`)
+					THEN now() ELSE now() + $3::interval END,
+				lease_owner = '', lease_expires_at = '-infinity' WHERE id = $2`, auth.RolesWith(auth.ApproveMigrations), r.ID, after)
+		return err
+	})
+}
+
+// GiveUp stops a run whose step cannot be finished, or no longer holds.
 func (s *Store) GiveUp(ctx context.Context, l Lease, message string) error {
 	return s.leased(ctx, l, func(tx pgx.Tx, r runRow) error {
+		// Otherwise resuming would skip the step, and people would read that it holds.
+		if _, err := tx.Exec(ctx, "UPDATE dbshift.steps SET done_at = NULL, detail = '' WHERE run_id = $1 AND state = $2", r.ID, r.State); err != nil {
+			return err
+		}
 		return r.moveTo(ctx, tx, r.State.GiveUp(), message)
 	})
 }
@@ -278,6 +300,25 @@ func (s *Store) StepBegun(ctx context.Context, runID string, state workflow.Stat
 func (s *Store) Subject(ctx context.Context, runID string) (subject workflow.Subject, err error) {
 	err = s.pool.QueryRow(ctx, "SELECT subject FROM dbshift.runs WHERE id = $1 AND subject IS NOT NULL", runID).Scan(&subject)
 	return subject, translate(err)
+}
+
+// SaveSchema stores what a database looked like when its schema was copied.
+// token is the lease's, so a worker that was replaced cannot store its own.
+func (s *Store) SaveSchema(ctx context.Context, runID string, token int64, database string, objects map[string]string) error {
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO dbshift.run_schemas (run_id, database, objects)
+		SELECT id, $3, $4 FROM dbshift.runs WHERE id = $1 AND lease_token = $2 FOR SHARE
+		ON CONFLICT (run_id, database) DO UPDATE SET objects = excluded.objects`, runID, token, database, objects)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrLeaseLost
+	}
+	return err
+}
+
+// Schema returns what SaveSchema stored.
+func (s *Store) Schema(ctx context.Context, runID, database string) (objects map[string]string, err error) {
+	err = s.pool.QueryRow(ctx, "SELECT objects FROM dbshift.run_schemas WHERE run_id = $1 AND database = $2", runID, database).Scan(&objects)
+	return objects, translate(err)
 }
 
 // RetryAbort schedules another attempt at cleaning up. An abort is not

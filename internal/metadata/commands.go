@@ -145,6 +145,9 @@ func (s *Store) ApproveRun(ctx context.Context, c Command, gate workflow.Gate, p
 		if err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, "UPDATE dbshift.runs SET next_attempt_at = now() WHERE id = $1", r.ID); err != nil {
+			return err
+		}
 		return r.event(ctx, tx, "approved", c.Actor.Label+" approved "+string(gate)+": "+c.Reason)
 	})
 }

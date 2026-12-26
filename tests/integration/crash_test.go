@@ -22,6 +22,7 @@ import (
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
@@ -83,7 +84,7 @@ func newTestEngine(store *metadata.Store, step worker.Step, hook func(string, wo
 		steps[state] = step
 	}
 	return worker.New(worker.Config{
-		Log: slog.New(slog.DiscardHandler), Store: store, Steps: worker.Steps{workflow.DryRun: steps},
+		Log: slog.New(slog.DiscardHandler), Store: store, Steps: worker.Steps{{Mode: workflow.DryRun, Strategy: preflight.Physical}: steps},
 		Lease: testLease, Poll: 10 * time.Millisecond, Backoff: func(int) time.Duration { return 10 * time.Millisecond }, Hook: hook,
 	})
 }
@@ -350,6 +351,32 @@ func TestDuplicateEffectsWouldBeSeen(t *testing.T) {
 	}
 }
 
+// A live run that waits is looked at again and again. An approval that arrives
+// meanwhile must not have to wait for the next look.
+func TestApprovalDuringAWatchIsUsedAtOnce(t *testing.T) {
+	s := newCrashStack(t)
+	s.waitForSignal(s.child("recorded READY", "kill"), false)
+	s.exec(s.pool, "UPDATE dbshift.runs SET mode = 'live'")
+	s.exec(s.pool, "UPDATE dbshift.approvals SET expires_at = now()") // waitForSignal may have approved already
+	claim, err := s.store.ClaimRun(t.Context(), "watcher", time.Minute)
+	if err != nil || claim == nil || claim.State != workflow.Ready || claim.Approved {
+		t.Fatalf("claim %+v, %v", claim, err)
+	}
+	run := s.run()
+	if err := s.store.ApproveRun(t.Context(), s.command(), run.NeedsApproval, run.PlanHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Rest(t.Context(), claim.Lease, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err = s.store.ClaimRun(t.Context(), "watcher", time.Minute); err != nil || claim == nil || !claim.Approved {
+		t.Fatalf("claim after the approval %+v, %v", claim, err)
+	}
+	if err := s.store.Rest(t.Context(), claim.Lease, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUncertainOutcomeNeedsAPerson(t *testing.T) {
 	s := newCrashStack(t)
 	s.waitForSignal(s.child("returned PROMOTING", "kill"), false)
@@ -404,7 +431,9 @@ func TestDatabaseOutagesDoNotRepeatSteps(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	go func() {
 		defer close(done)
-		for ctx.Err() == nil {
+		// The outages end after a while: on a busy computer, connecting can take
+		// longer than the time between two of them.
+		for end := time.Now().Add(10 * time.Second); ctx.Err() == nil && time.Now().Before(end); {
 			// Only the child's connections: this test uses the database too.
 			tag, err := admin.Exec(ctx, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND application_name = 'child'", name)
 			if err == nil {

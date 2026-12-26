@@ -12,12 +12,36 @@ import {
 } from "@/components/ui";
 import { load } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import type { Plan, Replication } from "@/lib/types";
+import {
+  databaseState,
+  replicationState,
+  total,
+  worst,
+} from "@/lib/replication";
+import type { LogicalReplication, Plan, Replication } from "@/lib/types";
 
 export const metadata: Metadata = { title: "Replication" };
 
+function sum(measured: Replication | LogicalReplication) {
+  if ("databases" in measured) {
+    const { databases } = measured;
+    return {
+      state: worst(databases.map(databaseState)),
+      behind: total(databases.map((d) => d.source?.confirmed_behind)),
+      kept: total(databases.map((d) => d.source?.slot?.retained_bytes)),
+    };
+  }
+  return {
+    state: replicationState(measured),
+    behind: measured.source?.sender?.replay_behind,
+    kept: measured.source?.slot?.retained_bytes,
+  };
+}
+
 async function Measured({ id }: { id: string }) {
-  const result = await load<Replication>(`/v1/migrations/${id}/replication`);
+  const result = await load<Replication | LogicalReplication>(
+    `/v1/migrations/${id}/replication`,
+  );
   if (result.state !== "ok") {
     return (
       <>
@@ -27,16 +51,16 @@ async function Measured({ id }: { id: string }) {
       </>
     );
   }
-  const { source } = result.data;
+  const { state, behind, kept } = sum(result.data);
   const size = (value: number | null | undefined) =>
     value === null || value === undefined ? "Not known" : formatBytes(value);
   return (
     <>
       <Cell>
-        <ReplicationState measured={result.data} />
+        <ReplicationState state={state} />
       </Cell>
-      <Cell>{size(source?.sender?.replay_behind)}</Cell>
-      <Cell>{size(source?.slot?.retained_bytes)}</Cell>
+      <Cell>{size(behind)}</Cell>
+      <Cell>{size(kept)}</Cell>
     </>
   );
 }

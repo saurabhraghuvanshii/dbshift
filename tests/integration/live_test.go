@@ -152,6 +152,11 @@ func (p planned) startLive() {
 // writing runs the workload until stop is called, which returns the ledger.
 func (l lab) writing(seed uint64) (stop func() map[string]workload.Outcome) {
 	l.Helper()
+	return writing(l.T, superuser(l.T, "DBSHIFT_TEST_SOURCE"), seed)
+}
+
+func writing(l *testing.T, url string, seed uint64) (stop func() map[string]workload.Outcome) {
+	l.Helper()
 	path := filepath.Join(l.TempDir(), "ledger.jsonl")
 	ledger, err := workload.OpenLedger(path)
 	if err != nil {
@@ -160,7 +165,7 @@ func (l lab) writing(seed uint64) (stop func() map[string]workload.Outcome) {
 	ctx, cancel := context.WithCancel(l.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- workload.Run(ctx, workload.Options{URL: superuser(l.T, "DBSHIFT_TEST_SOURCE"), Seed: seed, Writers: 4, Pause: 2 * time.Millisecond}, ledger)
+		done <- workload.Run(ctx, workload.Options{URL: url, Seed: seed, Writers: 4, Pause: 2 * time.Millisecond}, ledger)
 	}()
 	l.Cleanup(cancel)
 	return func() map[string]workload.Outcome {
@@ -183,14 +188,19 @@ func (l lab) writing(seed uint64) (stop func() map[string]workload.Outcome) {
 // compare waits for the target to catch up and runs the lost-write checker.
 func (l lab) compare(outcomes map[string]workload.Outcome) workload.Report {
 	l.Helper()
+	return compare(l.T, outcomes)
+}
+
+func compare(l *testing.T, outcomes map[string]workload.Outcome) workload.Report {
+	l.Helper()
 	ctx, cancel := context.WithTimeout(l.Context(), time.Minute)
 	defer cancel()
-	source, err := workload.Connect(ctx, superuser(l.T, "DBSHIFT_TEST_SOURCE"), workload.Database)
+	source, err := workload.Connect(ctx, superuser(l, "DBSHIFT_TEST_SOURCE"), workload.Database)
 	if err != nil {
 		l.Fatal(err)
 	}
 	defer func() { _ = source.Close(context.Background()) }()
-	target, err := workload.Connect(ctx, superuser(l.T, "DBSHIFT_TEST_TARGET"), workload.Database)
+	target, err := workload.Connect(ctx, superuser(l, "DBSHIFT_TEST_TARGET"), workload.Database)
 	if err != nil {
 		l.Fatal(err)
 	}

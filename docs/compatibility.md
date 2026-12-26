@@ -15,7 +15,7 @@ Plans cannot be edited, so a report always matches its plan. To change one, crea
 | What moves | The whole server                     | The databases you choose    |
 | Versions   | Same major version                   | Same or newer major version |
 | Platform   | Same processor and C library         | Any                         |
-| Target     | Empty server, which will be replaced | Empty or missing databases  |
+| Target     | Empty server, which will be replaced | Databases must not exist    |
 
 DBShift supports PostgreSQL 15 to 19.
 
@@ -33,13 +33,18 @@ DBShift supports PostgreSQL 15 to 19.
 | The target's agent and its free disk space                        | ✓                    |                  |
 | Replica identity, unlogged tables, large objects, table ownership | Unlogged tables warn | ✓                |
 | Materialized views, foreign tables, event triggers, sequences     |                      | ✓                |
-| Roles that own objects or can log in                              |                      | ✓                |
+| Triggers that fire for replicated changes, forced row security    |                      | ✓                |
+| Roles that own objects, hold privileges or can log in             |                      | ✓                |
+| Whether the target role may create the schema                     |                      | ✓                |
+| A fitting `pg_dump`, `pg_restore` and `psql`                      |                      | ✓                |
 | WAL archiving                                                     | ✓                    | ✓                |
 
 ## What is not checked
 
 - **Free disk space on the source, and on targets without an agent.** PostgreSQL does not report it. The report shows how much data there is.
 - **Whether backups exist or can be restored.** The report only shows whether WAL archiving works. Cutover will require a proven restore.
+- **Whether the target can reach the source** and trusts its certificate. See [Logical runs](runs.md#logical-runs).
+- **Whether an extension's own tables hold rows you need.** DBShift warns about such extensions, but does not copy their rows.
 - **How long a migration will take.** DBShift does not guess.
 - **Whether certificates cover the gateway's name.** This comes with the gateway in Phase 08.
 - **Application queries**, and changes in behaviour between major versions.
@@ -60,7 +65,10 @@ GRANT CREATE ON DATABASE app TO dbshift;
 -- For logical replication, on the target (PostgreSQL 16 or newer)
 ALTER ROLE dbshift CREATEDB;
 GRANT pg_create_subscription TO dbshift;
+GRANT app_owner TO dbshift; -- every role that owns objects
 ```
+
+On the target, a superuser is needed instead if the target is PostgreSQL 15, if the databases use event triggers or extensions that only a superuser can create, or if objects belong to a role that does not own their schema. The checks say which.
 
 Without `pg_monitor`, some settings are hidden. DBShift reports what it could not read instead of assuming it is fine. The role must be able to connect to every database that will move.
 

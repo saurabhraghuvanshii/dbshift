@@ -14,7 +14,6 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
-	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
@@ -79,23 +78,12 @@ func failure(where string, err error) error {
 	return err
 }
 
-func stop(message string) error { return &worker.Failure{Message: message, Permanent: true} }
-
 const (
 	pollEvery = time.Second
 	// patience is how long the agent may be away, for example during a
 	// restart of the target, before the attempt counts as failed.
 	patience = 2 * time.Minute
 )
-
-func pause(ctx context.Context, d time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
 
 // bootstrap copies the source over the target and starts it as a standby.
 type bootstrap struct{ s scan.Scanner }
@@ -139,8 +127,10 @@ func (b bootstrap) Run(ctx context.Context, op worker.Op) (worker.Outcome, error
 	}
 	if status.RunID != op.RunID || status.Phase == agent.Idle || status.Phase == agent.Failed {
 		// The approval may be old. Nothing has been replaced yet, so this is
-		// the last chance to see that the target is no longer empty.
-		if err := b.checkAgain(ctx, op, subject); err != nil {
+		// the last chance to see that the target is no longer empty. The agent
+		// judges by itself whether it can copy. After a failed copy it still
+		// belongs to this run, which the check would take for busy.
+		if err := worker.CheckAgain(ctx, b.s, op, subject, "agent"); err != nil {
 			return worker.Outcome{}, err
 		}
 	}
@@ -149,17 +139,17 @@ func (b bootstrap) Run(ctx context.Context, op worker.Op) (worker.Outcome, error
 		return worker.Outcome{}, failure("Source", err)
 	}
 	if state.SystemIdentifier != subject.Source.SystemIdentifier || state.InRecovery {
-		return worker.Outcome{}, stop("The source is no longer the primary server that was approved.")
+		return worker.Outcome{}, worker.Permanent("The source is no longer the primary server that was approved.")
 	}
 	if state.Slot != nil && state.Slot.WALStatus == "lost" {
-		return worker.Outcome{}, stop(lostSlot)
+		return worker.Outcome{}, worker.Permanent(lostSlot)
 	}
 	if err := postgres.EnsureSlot(ctx, b.s.Policy, p.sourceParams, p.slot); err != nil {
 		return worker.Outcome{}, failure("Source", err)
 	}
 	major, err := strconv.Atoi(strings.SplitN(subject.Source.Version, ".", 2)[0])
 	if err != nil {
-		return worker.Outcome{}, stop("The source's version could not be read.")
+		return worker.Outcome{}, worker.Permanent("The source's version could not be read.")
 	}
 	request := agent.CopyRequest{
 		RunID: op.RunID, Token: op.Token, Slot: p.slot, SourceMajor: major,
@@ -188,46 +178,19 @@ func (b bootstrap) Run(ctx context.Context, op worker.Op) (worker.Outcome, error
 
 const lostSlot = "The source has deleted WAL that the target still needs, because max_slot_wal_keep_size was exceeded. Abort, then start again."
 
-// checkAgain repeats the preflight right before the target is replaced.
-func (b bootstrap) checkAgain(ctx context.Context, op worker.Op, subject workflow.Subject) error {
-	plan, err := b.s.Store.Migration(ctx, op.MigrationID)
-	if err != nil {
-		return err
-	}
-	found, err := b.s.Check(ctx, plan)
-	if err != nil {
-		var server *scan.ServerError
-		if errors.As(err, &server) {
-			return &worker.Failure{Message: server.Message(), Err: err}
-		}
-		return err
-	}
-	if found.Report.SourceSystem != subject.Source.SystemIdentifier || found.Report.TargetSystem != subject.Target.SystemIdentifier {
-		return stop("A server is no longer the one that was approved.")
-	}
-	for _, check := range found.Report.Checks {
-		// The agent judges by itself whether it can copy. After a failed copy
-		// it still belongs to this run, which the check would take for busy.
-		if check.Status == preflight.Blocker && check.ID != "agent" {
-			return stop("Something changed since the checks passed: " + check.Title + ".")
-		}
-	}
-	return nil
-}
-
 // follow waits for the agent to finish.
 func (b bootstrap) follow(ctx context.Context, op worker.Op, p pair, status agent.Status) (worker.Outcome, error) {
 	seen := time.Now()
 	for {
 		switch {
 		case status.RunID != op.RunID || status.Phase == agent.Idle || status.Phase == agent.Discarding:
-			return worker.Outcome{}, stop("The agent no longer works on this run.")
+			return worker.Outcome{}, worker.Permanent("The agent no longer works on this run.")
 		case status.Phase == agent.Failed:
 			return worker.Outcome{}, &worker.Failure{Message: status.Error}
 		case status.Phase == agent.Standby:
 			return copied(status), nil
 		}
-		if err := pause(ctx, pollEvery); err != nil {
+		if err := worker.Pause(ctx, pollEvery); err != nil {
 			return worker.Outcome{}, err
 		}
 		next, err := b.s.Agents.Status(ctx, p.target.AgentAddress)
@@ -273,7 +236,7 @@ func (y syncing) Run(ctx context.Context, op worker.Op) (worker.Outcome, error) 
 			source.Sender.ReplayBehind != nil && *source.Sender.ReplayBehind <= caughtUp:
 			return worker.Outcome{Detail: "The target replayed everything up to " + mark + " and follows the source"}, nil
 		}
-		if err := pause(ctx, pollEvery); err != nil {
+		if err := worker.Pause(ctx, pollEvery); err != nil {
 			return worker.Outcome{}, err
 		}
 	}
@@ -298,17 +261,17 @@ func look(ctx context.Context, s scan.Scanner, p pair, mark string) (source post
 func unrelated(source postgres.SourceState, target postgres.TargetState) error {
 	switch {
 	case source.InRecovery:
-		return stop("The source has become a standby.")
+		return worker.Permanent("The source has become a standby.")
 	case !target.InRecovery:
-		return stop("The target no longer follows the source: it accepts writes of its own.")
+		return worker.Permanent("The target no longer follows the source: it accepts writes of its own.")
 	case source.SystemIdentifier != target.SystemIdentifier:
-		return stop("The target is not a copy of this source.")
+		return worker.Permanent("The target is not a copy of this source.")
 	case source.Timeline != target.Timeline:
-		return stop("The source and the target are on different timelines. One of them was promoted.")
+		return worker.Permanent("The source and the target are on different timelines. One of them was promoted.")
 	case source.Slot == nil:
-		return stop("The replication slot on the source is gone.")
+		return worker.Permanent("The replication slot on the source is gone.")
 	case source.Slot.WALStatus == "lost":
-		return stop(lostSlot)
+		return worker.Permanent(lostSlot)
 	}
 	return nil
 }
@@ -368,7 +331,7 @@ func discard(ctx context.Context, s scan.Scanner, op worker.Op, p pair) error {
 		if status.Phase == agent.Idle || status.RunID != op.RunID {
 			return nil
 		}
-		if err := pause(ctx, pollEvery); err != nil {
+		if err := worker.Pause(ctx, pollEvery); err != nil {
 			return err
 		}
 	}

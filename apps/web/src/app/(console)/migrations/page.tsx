@@ -33,8 +33,8 @@ export default async function MigrationsPage() {
         )}
       </PageHeader>
       <p className="text-secondary mt-1 text-sm">
-        DBShift can copy a whole server and keep the copy up to date. It cannot
-        cut over yet, so your source stays in charge.
+        DBShift can copy a whole server or single databases, and keep the copy
+        up to date. It cannot cut over yet, so your source stays in charge.
       </p>
       {result.state !== "ok" ? (
         <NotLoaded state={result.state} />

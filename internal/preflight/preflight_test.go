@@ -25,7 +25,7 @@ func server(system string) *postgres.Inventory {
 			"max_locks_per_transaction": "64", "max_replication_slots": "10", "max_logical_replication_workers": "4",
 			"max_active_replication_origins": "10", "shared_preload_libraries": "",
 		},
-		Roles: []string{"app", "postgres"}, LoginRoles: []string{"app"},
+		Roles: []string{"app", "postgres"}, LoginRoles: []string{"app"}, SettableRoles: []string{"app"},
 		CanCreateDatabases: true, CanCreateSubscription: true, LastArchived: &archived,
 		AvailableExtensions: map[string][]string{"plpgsql": {"1.0"}, "hstore": {"1.7", "1.8"}},
 		Collations:          map[string]postgres.Collation{glibc.Key(): glibc},
@@ -45,7 +45,7 @@ func empty(system string) *postgres.Inventory {
 
 func plan(strategy Strategy) Plan {
 	if strategy == Logical {
-		return Plan{Strategy: Logical, Databases: []string{"app"}}
+		return Plan{Strategy: Logical, Databases: []string{"app"}, CanCopySchema: true}
 	}
 	return Plan{Strategy: Physical, Agent: Agent{Configured: true, FreeBytes: 10 << 30}}
 }
@@ -144,12 +144,22 @@ func TestEachProblemIsFound(t *testing.T) {
 		{"rewind without WAL", p, Warning, "rewind", func(s, _ *postgres.Inventory) { s.Settings["archive_mode"] = "off" }},
 		{"cannot subscribe", l, Blocker, "subscription_privilege", func(_, d *postgres.Inventory) { d.CanCreateSubscription = false }},
 		{"cannot create database", l, Blocker, "target_database:app", func(_, d *postgres.Inventory) { d.CanCreateDatabases = false }},
-		{"target database in use", l, Blocker, "target_database:app", func(_, d *postgres.Inventory) {
-			d.Contents[0] = postgres.DatabaseInventory{Name: "app", Encoding: "UTF8", CanCreate: true, UserObjects: 1}
+		{"target database exists", l, Blocker, "target_database:app", func(_, d *postgres.Inventory) { db(d).Name = "app" }},
+		{"target logs everything", l, Warning, "target_log", func(_, d *postgres.Inventory) { d.Settings["log_statement"] = "all" }},
+		{"always trigger", l, Blocker, "always_triggers:app", func(s, _ *postgres.Inventory) { db(s).AlwaysTriggers = one }},
+		{"forced row security", l, Blocker, "forced_rls:app", func(s, _ *postgres.Inventory) { db(s).ForcedRLS = one }},
+		{"json without a key", l, Blocker, "replica_identity_type:app", func(s, _ *postgres.Inventory) { db(s).Uncomparable = one }},
+		{"extension data", l, Warning, "extension_data:app", func(s, _ *postgres.Inventory) { db(s).ExtensionData = one }},
+		{"own publications", l, Warning, "publications:app", func(s, _ *postgres.Inventory) { db(s).Publications = one }},
+		{"database settings", l, Warning, "database_settings:app", func(s, _ *postgres.Inventory) { db(s).Settings = []string{"timezone"} }},
+		{"not a member of an owner", l, Blocker, "roles_membership", func(_, d *postgres.Inventory) { d.SettableRoles = nil }},
+		{"owner outside its schema", l, Blocker, "schema_owners:app", func(s, _ *postgres.Inventory) { db(s).Misplaced = one }},
+		{"event trigger, no superuser", l, Blocker, "event_triggers_privilege:app", func(s, _ *postgres.Inventory) { db(s).EventTriggers = one }},
+		{"extension for superusers", l, Blocker, "extensions_privilege", func(s, d *postgres.Inventory) {
+			db(s).Extensions = []postgres.Extension{{Name: "hstore", Version: "1.8"}}
+			d.SuperuserExtensions = []string{"hstore"}
 		}},
-		{"target encoding", l, Blocker, "target_database:app", func(_, d *postgres.Inventory) {
-			d.Contents[0] = postgres.DatabaseInventory{Name: "app", Encoding: "LATIN1", CanCreate: true}
-		}},
+		{"grantee missing", l, Blocker, "roles_owners", func(s, _ *postgres.Inventory) { db(s).Grantees = []string{"auditor"} }},
 		{"no replica identity", l, Blocker, "replica_identity:app", func(s, _ *postgres.Inventory) { db(s).NoIdentity = one }},
 		{"unlogged, logical", l, Blocker, "unlogged:app", func(s, _ *postgres.Inventory) { db(s).Unlogged = one }},
 		{"unreadable table", l, Blocker, "readable:app", func(s, _ *postgres.Inventory) { db(s).NotReadable = one }},
@@ -159,7 +169,7 @@ func TestEachProblemIsFound(t *testing.T) {
 		{"materialized view", l, Warning, "materialized_views:app", func(s, _ *postgres.Inventory) { db(s).MaterializedViews = one }},
 		{"foreign table", l, Warning, "foreign_tables:app", func(s, _ *postgres.Inventory) { db(s).ForeignTables = one }},
 		{"event trigger", l, Warning, "event_triggers:app", func(s, _ *postgres.Inventory) { db(s).EventTriggers = one }},
-		{"sequences", l, Warning, "sequences:app", func(s, _ *postgres.Inventory) { db(s).Sequences = 1 }},
+		{"sequences", l, Pass, "sequences:app", func(s, _ *postgres.Inventory) { db(s).Sequences = 1 }},
 		{"owner missing", l, Blocker, "roles_owners", func(_, d *postgres.Inventory) { d.Roles = nil }},
 		{"login missing", l, Warning, "roles_logins", func(s, _ *postgres.Inventory) { s.LoginRoles = []string{"reports"} }},
 		{"no archiving", l, Warning, "backups", func(s, _ *postgres.Inventory) { s.Settings["archive_mode"] = "off" }},
@@ -233,5 +243,21 @@ func TestAgentAndDiskSpace(t *testing.T) {
 	// Logical plans never mention it.
 	if report := Evaluate(plan(Logical), server("1"), empty("2")); slices.Contains(ids(report, Warning), "agent") {
 		t.Error("a logical plan asks for an agent")
+	}
+}
+
+func TestSuperusersMayCreateEverything(t *testing.T) {
+	source, target := server("1"), empty("2")
+	source.Contents[0].Misplaced.Count, source.Contents[0].EventTriggers.Count = 1, 1
+	target.RoleSuperuser, target.SettableRoles = true, nil
+	if report := Evaluate(plan(Logical), source, target); report.Verdict != Compatible {
+		t.Errorf("blocked by %v", ids(report, Blocker))
+	}
+}
+
+func TestLogicalPlansNeedPgDump(t *testing.T) {
+	report := Evaluate(Plan{Strategy: Logical, Databases: []string{"app"}}, server("1"), empty("2"))
+	if !slices.Equal(ids(report, Blocker), []string{"schema_tools"}) {
+		t.Errorf("blockers %v", ids(report, Blocker))
 	}
 }

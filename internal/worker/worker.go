@@ -21,6 +21,7 @@ import (
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
 
@@ -79,8 +80,23 @@ func (f *Failure) Error() string {
 }
 func (f *Failure) Unwrap() error { return f.Err }
 
-// Steps holds the implemented steps of each mode.
-type Steps map[workflow.Mode]map[workflow.State]Step
+// Permanent is a Failure that trying again cannot help.
+func Permanent(message string) error { return &Failure{Message: message, Permanent: true} }
+
+// Pause waits, or returns early with an error if ctx ends.
+func Pause(ctx context.Context, d time.Duration) error {
+	sleep(ctx, d)
+	return ctx.Err()
+}
+
+// Kind is a kind of run.
+type Kind struct {
+	Mode     workflow.Mode
+	Strategy preflight.Strategy
+}
+
+// Steps holds the implemented steps of each kind.
+type Steps map[Kind]map[workflow.State]Step
 
 // Config configures an Engine.
 type Config struct {
@@ -89,11 +105,12 @@ type Config struct {
 	Steps Steps
 	// Cleanup removes what an aborted run made. It may be called again after
 	// it succeeded.
-	Cleanup map[workflow.Mode]func(context.Context, Op) error
+	Cleanup map[Kind]func(context.Context, Op) error
 
 	// The rest has defaults and is set only by tests.
 	Lease   time.Duration
 	Poll    time.Duration
+	Watch   time.Duration // how often a live run at READY is checked
 	Backoff func(failures int) time.Duration
 	// Hook runs at each point where a crash could matter.
 	Hook func(point string, state workflow.State)
@@ -125,6 +142,9 @@ func New(cfg Config) *Engine {
 	}
 	if cfg.Poll == 0 {
 		cfg.Poll = time.Second
+	}
+	if cfg.Watch == 0 {
+		cfg.Watch = 10 * time.Second
 	}
 	if cfg.Backoff == nil {
 		cfg.Backoff = backoff
@@ -205,6 +225,8 @@ func (e *Engine) work(ctx context.Context) (bool, error) {
 	switch {
 	case claim.AbortRequested:
 		err = e.abort(ctx, claim)
+	case claim.NeedsApproval != workflow.NoGate && !claim.Approved:
+		err = e.watch(ctx, claim)
 	case claim.NeedsApproval != workflow.NoGate:
 		e.Hook("approved", claim.State)
 		err = e.Store.UseApproval(record, claim.Lease)
@@ -230,7 +252,7 @@ func opFor(claim *metadata.Claim) Op {
 
 func (e *Engine) abort(ctx context.Context, claim *metadata.Claim) error {
 	message := "Aborted"
-	if cleanup := e.Cleanup[claim.Mode]; cleanup != nil {
+	if cleanup := e.Cleanup[Kind{claim.Mode, claim.Strategy}]; cleanup != nil {
 		workCtx, stop := context.WithCancelCause(ctx)
 		var renewing sync.WaitGroup
 		renewing.Go(func() { e.renew(workCtx, stop, claim.Lease, true) })
@@ -270,7 +292,7 @@ func explain(err error) string {
 
 func (e *Engine) step(ctx context.Context, claim *metadata.Claim) error {
 	log := e.Log.With("run", claim.RunID, "state", claim.State, "token", claim.Token)
-	step := e.Steps[claim.Mode][claim.State]
+	step := e.Steps[Kind{claim.Mode, claim.Strategy}][claim.State]
 	if step == nil {
 		return e.Store.GiveUp(ctx, claim.Lease, "This version of DBShift cannot do this step.")
 	}
@@ -314,6 +336,37 @@ func (e *Engine) step(ctx context.Context, claim *metadata.Claim) error {
 		return e.Store.GiveUp(record, claim.Lease, message)
 	}
 	return e.Store.RetryStep(record, claim.Lease, message, e.Backoff(failures))
+}
+
+// watch repeats the last step of a run that waits for approval. If that shows
+// that the approver could no longer rely on it, a person must look.
+func (e *Engine) watch(ctx context.Context, claim *metadata.Claim) error {
+	step := e.Steps[Kind{claim.Mode, claim.Strategy}][claim.State]
+	if step == nil {
+		return e.Store.Rest(ctx, claim.Lease, e.Watch)
+	}
+	stepCtx, stop := context.WithCancelCause(ctx)
+	var renewing sync.WaitGroup
+	renewing.Go(func() { e.renew(stepCtx, stop, claim.Lease, false) })
+	// Not the first attempt of many: a watch that fails is simply repeated.
+	_, _, err := e.attempt(stepCtx, step, opFor(claim), true, 1)
+	why := context.Cause(stepCtx)
+	stop(nil)
+	renewing.Wait()
+
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var failure *Failure
+	switch {
+	case errors.Is(why, errLeaseLost):
+		return metadata.ErrLeaseLost
+	case why == nil && errors.As(err, &failure) && failure.Permanent:
+		e.Log.Warn("a waiting run needs intervention", "run", claim.RunID, "state", claim.State, "error", err)
+		return e.Store.GiveUp(record, claim.Lease, failure.Message)
+	case why == nil && err != nil:
+		e.Log.Warn("cannot check a waiting run", "run", claim.RunID, "state", claim.State, "error", err)
+	}
+	return e.Store.Rest(record, claim.Lease, e.Watch)
 }
 
 // attempt brings a step to a result. It returns Done or Unknown, or an error.

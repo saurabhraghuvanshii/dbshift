@@ -208,3 +208,58 @@ test("a live migration replicates until it is aborted", async ({ page }) => {
   await page.goto(`${running}/replication`);
   await expect(page.getByText("No live migration")).toBeVisible();
 });
+
+test("a live logical migration copies one database", async ({ page }) => {
+  test.setTimeout(180_000);
+  await signIn(page, "admin");
+  await page.goto(`${running}/migrations/new`);
+  await page.getByLabel("Name").fill("One database");
+  await page.getByRole("radio", { name: /Logical/ }).check();
+  await page.getByRole("checkbox", { name: "fixture_ready" }).check();
+  await page.getByRole("button", { name: "Create plan" }).click();
+  await page.getByRole("button", { name: "Start migration" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "creates fixture_ready on lab target",
+  );
+  await confirm(page, "Move one database", "Start");
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "do not change the source's schema",
+  );
+  await confirm(page, "The database is new there", "Approve");
+
+  const run = page.getByRole("status", { name: "Run" });
+  await expect(run).toContainText("Ready", { timeout: 90_000 });
+  const replication = page.getByRole("status", {
+    name: "Replication of fixture_ready",
+  });
+  await expect(replication).toContainText("Streaming", { timeout: 15_000 });
+  await expect(page.getByText("cannot cut over yet")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+
+  await page.goto(`${running}/replication`);
+  await expect(page.getByRole("row", { name: /One database/ })).toContainText(
+    "Streaming",
+  );
+  await page.getByRole("link", { name: "One database" }).click();
+
+  // The console says so when the schema changes, and the run stops.
+  const source = setting("DBSHIFT_TEST_SOURCE").split(":");
+  execFileSync(
+    "psql",
+    [
+      "--no-psqlrc",
+      "--quiet",
+      "--command=CREATE TABLE public.added_later (id int PRIMARY KEY)",
+      `host=${source[0]} port=${source[1]} user=postgres dbname=fixture_ready sslmode=require`,
+    ],
+    { env: { ...process.env, PGPASSWORD: lab.password } },
+  );
+  await expect(run).toContainText("Needs intervention", { timeout: 40_000 });
+  await expect(page.getByText(/added_later/).first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Abort" }).click();
+  await expect(page.getByRole("dialog")).toContainText("drops the databases");
+  await confirm(page, "Only a test", "Abort run");
+  await expect(run).toContainText("Aborted", { timeout: 60_000 });
+});

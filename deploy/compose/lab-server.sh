@@ -12,6 +12,9 @@ host    all         all      all      scram-sha-256
 hostssl replication dbshift  all      scram-sha-256
 HBA
 chown postgres /tls/pg_hba.conf
+# Where PostgreSQL looks for the CA of a source that it subscribes to.
+install -d -o postgres -m 700 /var/lib/postgresql/.postgresql
+install -o postgres -m 644 /lab-tls/ca.crt /var/lib/postgresql/.postgresql/root.crt
 options="-c wal_level=logical -c hba_file=/tls/pg_hba.conf -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key"
 
 if [ -z "${LAB_AGENT:-}" ]; then

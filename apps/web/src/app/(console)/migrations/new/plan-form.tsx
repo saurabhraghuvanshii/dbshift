@@ -90,7 +90,7 @@ export function PlanForm({
           {
             value: "logical",
             title: "Logical",
-            hint: "Copies chosen databases row by row. Works across versions, with more restrictions on tables.",
+            hint: "Copies chosen databases row by row. Works across versions, with more restrictions on tables. The databases must not exist on the target yet.",
           },
         ].map(({ value, title, hint }) => (
           <label

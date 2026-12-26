@@ -180,7 +180,9 @@ export default async function MigrationPage({
         )}
       </Panel>
       <RunSection migration={migration} permissions={permissions} />
-      {migration.replicating && <ReplicationSection id={migration.id} />}
+      {migration.replicating && (
+        <ReplicationSection id={migration.id} strategy={migration.strategy} />
+      )}
       {report && <Results report={report} />}
     </>
   );

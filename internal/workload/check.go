@@ -112,23 +112,32 @@ func regenerate(id string) (Operation, error) {
 	return Generate(seed, writer, n), errors.Join(err1, err2, err3)
 }
 
-// WaitForReplay waits until a standby has replayed everything its source has
-// written so far. Without this, a check would confuse lag with loss.
-func WaitForReplay(ctx context.Context, source, standby *pgx.Conn) error {
+// WaitForReplay waits until the target has everything its source has written so
+// far. Without this, a check would confuse lag with loss. Both connections must
+// be to the workload's database.
+func WaitForReplay(ctx context.Context, source, target *pgx.Conn) error {
 	var from, to, position string
 	if err := source.QueryRow(ctx, "SELECT system_identifier::text, pg_current_wal_lsn()::text FROM pg_control_system()").Scan(&from, &position); err != nil {
 		return fmt.Errorf("read source: %w", err)
 	}
 	var standing bool
-	if err := standby.QueryRow(ctx, "SELECT system_identifier::text, pg_is_in_recovery() FROM pg_control_system()").Scan(&to, &standing); err != nil {
+	if err := target.QueryRow(ctx, "SELECT system_identifier::text, pg_is_in_recovery() FROM pg_control_system()").Scan(&to, &standing); err != nil {
 		return fmt.Errorf("read target: %w", err)
 	}
-	if from != to || !standing {
-		return errors.New("the target is not a standby of the source")
+	arrived := func() (reached bool, err error) {
+		err = target.QueryRow(ctx, "SELECT coalesce(pg_last_wal_replay_lsn() >= $1::text::pg_lsn, false)", position).Scan(&reached)
+		return reached, err
+	}
+	switch {
+	case from == to && standing:
+	case from != to && !standing:
+		arrived = func() (bool, error) { return subscribed(ctx, source, target, position) }
+	default:
+		return errors.New("the target does not follow the source")
 	}
 	for {
-		var reached bool
-		if err := standby.QueryRow(ctx, "SELECT coalesce(pg_last_wal_replay_lsn() >= $1::text::pg_lsn, false)", position).Scan(&reached); err != nil {
+		reached, err := arrived()
+		if err != nil {
 			return err
 		}
 		if reached {
@@ -140,4 +149,27 @@ func WaitForReplay(ctx context.Context, source, standby *pgx.Conn) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// subscribed reports whether DBShift's subscription has copied every table and
+// confirmed everything up to position.
+func subscribed(ctx context.Context, source, target *pgx.Conn, position string) (reached bool, err error) {
+	var slot string
+	var copied bool
+	err = target.QueryRow(ctx, `
+		SELECT subslotname::text, NOT EXISTS (SELECT FROM pg_subscription_rel WHERE srsubid = s.oid AND srsubstate <> 'r')
+		FROM pg_subscription s JOIN pg_database d ON d.oid = subdbid
+		WHERE datname = current_database() AND starts_with(subslotname::text, 'dbshift_')`).Scan(&slot, &copied)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errors.New("the target does not follow the source")
+	}
+	if err != nil || !copied {
+		return false, err
+	}
+	// The slot's name is unique, so finding it proves that this is the source.
+	err = source.QueryRow(ctx, "SELECT coalesce(confirmed_flush_lsn >= $2::text::pg_lsn, false) FROM pg_replication_slots WHERE slot_name = $1", slot, position).Scan(&reached)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errors.New("the source has no slot for the target")
+	}
+	return reached, err
 }

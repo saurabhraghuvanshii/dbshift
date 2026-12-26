@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
+	"github.com/saurabhraghuvanshii/dbshift/internal/logical"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/physical"
 	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 	"github.com/saurabhraghuvanshii/dbshift/internal/workflow"
 )
@@ -67,17 +70,8 @@ var errAnswered = errors.New("response already written")
 
 func (s *Server) startRun(w http.ResponseWriter, r *http.Request, c metadata.Command, body commandBody) error {
 	switch body.Mode {
-	case workflow.DryRun:
+	case workflow.DryRun, workflow.Live:
 		return s.store.StartRun(r.Context(), c, body.Mode)
-	case workflow.Live:
-		plan, err := s.store.Migration(r.Context(), c.MigrationID)
-		if err != nil {
-			return err
-		}
-		if plan.Strategy == preflight.Physical {
-			return s.store.StartRun(r.Context(), c, body.Mode)
-		}
-		writeError(w, http.StatusConflict, "not_available", "DBShift cannot do logical replication yet. Only dry runs are possible.")
 	default:
 		invalid(w, "Mode must be dry_run or live.")
 	}
@@ -238,9 +232,10 @@ func (s *Server) replication(w http.ResponseWriter, r *http.Request, _ auth.Prin
 	if !ok {
 		return
 	}
-	run, err := s.store.LatestRun(r.Context(), id)
-	if err == nil && run == nil {
-		_, err = s.store.Migration(r.Context(), id)
+	plan, err := s.store.Migration(r.Context(), id)
+	var run *metadata.Run
+	if err == nil {
+		run, err = s.store.LatestRun(r.Context(), id)
 	}
 	if err != nil {
 		s.storeError(w, "read run", err)
@@ -250,7 +245,12 @@ func (s *Server) replication(w http.ResponseWriter, r *http.Request, _ auth.Prin
 		writeError(w, http.StatusConflict, "no_replication", "This plan has no live run in progress.")
 		return
 	}
-	measured, err := s.monitor.Measure(r.Context(), s.scanner, id, run.ID)
+	measured, err := s.monitor.Measure(r.Context(), run.ID, func(ctx context.Context) (any, error) {
+		if plan.Strategy == preflight.Logical {
+			return logical.Measure(ctx, s.scanner, plan, run.ID)
+		}
+		return physical.Measure(ctx, s.scanner, id, run.ID)
+	})
 	if err != nil {
 		s.storeError(w, "measure replication", err)
 		return

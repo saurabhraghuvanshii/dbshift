@@ -65,36 +65,37 @@ func ReadSource(ctx context.Context, policy destination.Policy, params Params, s
 		if err != nil || s.InRecovery {
 			return err
 		}
-		s.Slot = &Slot{}
-		var pid *int32
-		err = tx.QueryRow(ctx, `
-			SELECT active, coalesce(wal_status, ''), pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint, active_pid
-			FROM pg_replication_slots WHERE slot_name = $1 AND slot_type = 'physical'`, slot).Scan(
-			&s.Slot.Active, &s.Slot.WALStatus, &s.Slot.RetainedBytes, &pid)
-		if errors.Is(err, pgx.ErrNoRows) {
-			s.Slot = nil
-			return nil
-		}
-		if err != nil || pid == nil {
-			return err
-		}
-		s.Sender = &Sender{}
-		// The end of WAL is read first, so a standby can seem ahead of it.
-		err = tx.QueryRow(ctx, `
-			WITH now AS MATERIALIZED (SELECT pg_current_wal_lsn() AS lsn)
-			SELECT coalesce(state, ''), greatest(pg_wal_lsn_diff(lsn, sent_lsn), 0)::bigint,
-			       greatest(pg_wal_lsn_diff(lsn, write_lsn), 0)::bigint, greatest(pg_wal_lsn_diff(lsn, flush_lsn), 0)::bigint,
-			       greatest(pg_wal_lsn_diff(lsn, replay_lsn), 0)::bigint, (extract(epoch FROM replay_lag) * 1000)::bigint
-			FROM pg_stat_replication, now WHERE pid = $1`, *pid).Scan(
-			&s.Sender.State, &s.Sender.SentBehind, &s.Sender.WriteBehind, &s.Sender.FlushBehind,
-			&s.Sender.ReplayBehind, &s.Sender.ReplayDelayMS)
-		if errors.Is(err, pgx.ErrNoRows) {
-			s.Sender = nil
-			return nil
-		}
+		s.Slot, s.Sender, err = readSlot(ctx, tx, slot)
 		return err
 	})
 	return s, err
+}
+
+// readSlot reads a slot and the connection that uses it. Either may be nil.
+func readSlot(ctx context.Context, tx pgx.Tx, name string) (*Slot, *Sender, error) {
+	slot, sender := &Slot{}, &Sender{}
+	var pid *int32
+	err := tx.QueryRow(ctx, `
+		SELECT active, coalesce(wal_status, ''), pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint, active_pid
+		FROM pg_replication_slots WHERE slot_name = $1`, name).Scan(&slot.Active, &slot.WALStatus, &slot.RetainedBytes, &pid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil || pid == nil {
+		return slot, nil, err
+	}
+	// The end of WAL is read first, so the other side can seem ahead of it.
+	err = tx.QueryRow(ctx, `
+		WITH now AS MATERIALIZED (SELECT pg_current_wal_lsn() AS lsn)
+		SELECT coalesce(state, ''), greatest(pg_wal_lsn_diff(lsn, sent_lsn), 0)::bigint,
+		       greatest(pg_wal_lsn_diff(lsn, write_lsn), 0)::bigint, greatest(pg_wal_lsn_diff(lsn, flush_lsn), 0)::bigint,
+		       greatest(pg_wal_lsn_diff(lsn, replay_lsn), 0)::bigint, (extract(epoch FROM replay_lag) * 1000)::bigint
+		FROM pg_stat_replication, now WHERE pid = $1`, *pid).Scan(
+		&sender.State, &sender.SentBehind, &sender.WriteBehind, &sender.FlushBehind, &sender.ReplayBehind, &sender.ReplayDelayMS)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return slot, nil, nil
+	}
+	return slot, sender, err
 }
 
 // ReadTarget reads the standby's side. reached says whether it has replayed
@@ -120,12 +121,16 @@ func change(ctx context.Context, policy destination.Policy, params Params, fn fu
 	}
 	cfg.RuntimeParams["default_transaction_read_only"] = "off"
 	cfg.RuntimeParams["statement_timeout"] = "30000"
+	cfg.RuntimeParams["lock_timeout"] = "10000"
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return explain(err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	if err := fn(conn); err != nil {
+		if SQLState(err) == "42501" {
+			return &Problem{"insufficient_privilege", "This role lacks a privilege for something DBShift has to change. The control plane log has the details.", err}
+		}
 		return explain(err)
 	}
 	return nil

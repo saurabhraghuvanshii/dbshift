@@ -213,7 +213,41 @@ export type Run = {
   }[];
 };
 
-/** A live run's replication. What could not be read is null. */
+type Slot = {
+  active: boolean;
+  wal_status: string;
+  retained_bytes: number | null;
+};
+
+/** One database of a live logical run. What could not be read is null. */
+export type LogicalDatabase = {
+  name: string;
+  source: {
+    position: string;
+    slot: Slot | null;
+    sender: { state: string } | null;
+    /** WAL that the target has not confirmed yet, in bytes. */
+    confirmed_behind: number | null;
+  } | null;
+  source_problem: string;
+  target: {
+    working: boolean;
+    tables: number;
+    ready_tables: number;
+    apply_errors: number;
+    copy_errors: number;
+  } | null;
+  target_problem: string;
+  /** Why replication cannot go on by itself, or "". */
+  problem: string;
+};
+
+export type LogicalReplication = {
+  measured_at: string;
+  databases: LogicalDatabase[];
+};
+
+/** A live physical run's replication. What could not be read is null. */
 export type Replication = {
   measured_at: string;
   agent: {
@@ -227,11 +261,7 @@ export type Replication = {
   source: {
     timeline: number;
     position: string;
-    slot: {
-      active: boolean;
-      wal_status: string;
-      retained_bytes: number | null;
-    } | null;
+    slot: Slot | null;
     sender: {
       state: string;
       replay_behind: number | null;

@@ -33,6 +33,7 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/pgtools"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 )
 
@@ -164,11 +165,16 @@ func newStack(t *testing.T) *stack {
 	}
 
 	s := &stack{t: t, provider: newProvider(t), pool: pool, log: &lockedBuffer{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("control plane log:\n%s", s.log)
+		}
+	})
 	server := httptest.NewUnstartedServer(nil)
 	s.url = "http://" + server.Listener.Addr().String()
 	publicURL, _ := url.Parse(s.url)
 	server.Config.Handler, err = api.Handler(api.Config{
-		Log: slog.New(slog.NewJSONHandler(s.log, nil)), Store: metadata.NewStore(pool, box), Policy: policy, PublicURL: publicURL, Agents: agents(policy),
+		Log: slog.New(slog.NewJSONHandler(s.log, nil)), Store: metadata.NewStore(pool, box), Policy: policy, PublicURL: publicURL, Agents: agents(policy), Tools: pgtools.Tools{Policy: policy},
 		OIDC: api.OIDCConfig{Issuer: s.provider.URL, ClientID: "dbshift", ClientSecret: "oidc-client-secret", FirstAdminSubject: "first"},
 	})
 	if err != nil {

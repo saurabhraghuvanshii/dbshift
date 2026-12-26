@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Runs a command against new PostgreSQL servers and a new identity provider,
 # then removes them. Each run has its own Compose project, so it cannot touch
-# development data.
+# development data. DBSHIFT_TEST_SLOT (0 to 9) picks its ports, so that several
+# can run at the same time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 project="dbshift-test-$$"
+offset=$((${DBSHIFT_TEST_SLOT:-0} * 100))
 work=$(mktemp -d)
 compose() { docker compose --env-file /dev/null -p "$project" --profile lab ${DBSHIFT_TEST_VERSIONS:+--profile versions} -f deploy/compose/compose.yaml "$@"; }
 cleanup() {
@@ -27,11 +29,11 @@ DBSHIFT_BIN_DIR="$work/bin"
 # restarted by tests and the identity provider's port is part of its URL, so
 # those are fixed, and so is the console's.
 DBSHIFT_METADATA_PORT=0
-DBSHIFT_LAB_SOURCE_PORT=15441
-DBSHIFT_LAB_TARGET_PORT=15442
-DBSHIFT_LAB_AGENT_PORT=15443
-DBSHIFT_LAB_IDENTITY_PORT=15556
-DBSHIFT_CONSOLE_PORT=13000
+DBSHIFT_LAB_SOURCE_PORT=$((15441 + offset))
+DBSHIFT_LAB_TARGET_PORT=$((15442 + offset))
+DBSHIFT_LAB_AGENT_PORT=$((15443 + offset))
+DBSHIFT_LAB_IDENTITY_PORT=$((15556 + offset))
+DBSHIFT_CONSOLE_PORT=$((13000 + offset))
 
 scripts/lab-certs.sh "$DBSHIFT_LAB_TLS_DIR" "$DBSHIFT_LAB_AGENT_TLS_DIR"
 CGO_ENABLED=0 go build -trimpath -o "$DBSHIFT_BIN_DIR/" ./cmd/dbshift-agent

@@ -9,6 +9,7 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
+	"github.com/saurabhraghuvanshii/dbshift/internal/pgtools"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
 	"github.com/saurabhraghuvanshii/dbshift/internal/preflight"
 )
@@ -18,6 +19,7 @@ type Scanner struct {
 	Store  *metadata.Store
 	Policy destination.Policy
 	Agents *agent.Client
+	Tools  pgtools.Tools
 }
 
 // Result is a report and the connections it was made from.
@@ -124,6 +126,9 @@ func (s Scanner) Check(ctx context.Context, plan metadata.Plan) (Result, error) 
 	judged := preflight.Plan{Strategy: plan.Strategy, Databases: plan.Databases}
 	if plan.Strategy == preflight.Physical {
 		judged.Agent = s.checkAgent(ctx, target)
+	} else {
+		_, err := s.Tools.Find(ctx, source.inventory.VersionNumber/10000, target.inventory.VersionNumber/10000)
+		judged.CanCopySchema = err == nil
 	}
 	return Result{
 		Report: preflight.Evaluate(judged, source.inventory, target.inventory),

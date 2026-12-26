@@ -66,3 +66,24 @@ func TestDialChecksResolvedAddress(t *testing.T) {
 		t.Errorf("non-loopback without TLS: %v", err)
 	}
 }
+
+func TestResolveOnlyGivesAllowedAddresses(t *testing.T) {
+	policy, err := Parse("127.0.0.1/32:5432,192.0.2.0/24:5432")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		host         string
+		port         int
+		loopbackOnly bool
+		allowed      bool
+	}{
+		{"127.0.0.1", 5432, true, true}, {"127.0.0.1", 5433, false, false}, {"192.0.2.7", 5432, false, true},
+		{"192.0.2.7", 5432, true, false}, {"::ffff:127.0.0.1", 5432, false, true}, {"203.0.113.1", 5432, false, false},
+	} {
+		address, err := policy.Resolve(t.Context(), c.host, c.port, c.loopbackOnly)
+		if (err == nil) != c.allowed || c.allowed && !address.Is4() {
+			t.Errorf("%s:%d gave %v, %v", c.host, c.port, address, err)
+		}
+	}
+}

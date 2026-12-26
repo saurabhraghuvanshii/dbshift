@@ -35,6 +35,8 @@ type Params struct {
 	Password secret.Value
 	TLSMode  string
 	CACert   string // PEM; empty means the system roots
+	// App is the application name. Empty means "dbshift".
+	App string
 }
 
 // Problem is a connection failure that is safe to show to users.
@@ -99,8 +101,12 @@ func (p Params) config(policy destination.Policy) (*pgx.ConnConfig, error) {
 	cfg.Fallbacks, cfg.ValidateConnect, cfg.AfterConnect = nil, nil, nil
 	cfg.ConnectTimeout = discoverTimeout
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+	app := p.App
+	if app == "" {
+		app = "dbshift"
+	}
 	cfg.RuntimeParams = map[string]string{
-		"application_name":              "dbshift",
+		"application_name":              app,
 		"default_transaction_read_only": "on",
 		"statement_timeout":             "5000",
 		"lock_timeout":                  "1000",

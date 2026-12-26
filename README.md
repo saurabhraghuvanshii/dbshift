@@ -2,11 +2,11 @@
 
 Self-hosted database migration, gateway and reliability laboratory.
 
-**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server to a new one. DBShift cannot cut over or route traffic yet.
+**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server or single databases to a new server, also across major versions. DBShift cannot cut over or route traffic yet.
 
 ## Run it locally
 
-You need Go 1.26 (it downloads the exact patch release itself), Node.js 24 or newer, pnpm 12, OpenSSL and Docker with Compose.
+You need Go 1.26 (it downloads the exact patch release itself), Node.js 24 or newer, pnpm 12, OpenSSL and Docker with Compose. Logical migrations also need `pg_dump`, `pg_restore` and `psql`; for the lab, version 18.
 
 ```sh
 make bootstrap   # completes .env, installs dependencies, starts and migrates the database
@@ -24,6 +24,6 @@ To have something to connect to, run `make lab-up`. It starts two disposable Pos
 - [Development guide](docs/development.md): layout, settings, tests and troubleshooting
 - [Access and security](docs/security.md): roles, tokens, allowed destinations and the API
 - [Compatibility checks](docs/compatibility.md): what is checked, and what is not
-- [Migration runs](docs/runs.md): dry runs, live runs, approvals, interruptions and live events
+- [Migration runs](docs/runs.md): dry runs, physical and logical runs, approvals, interruptions and live events
 - [The target agent](docs/agent.md): what replaces the target's data, and how to install it
 - [Architecture decisions](docs/adr)

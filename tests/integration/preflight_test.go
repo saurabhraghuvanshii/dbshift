@@ -98,12 +98,16 @@ func TestPreflightBlocksIncompatibleFixture(t *testing.T) {
 	}
 	want := map[string][]string{
 		"blocker": {
-			"database_exists:gone", "large_objects:fixture_incompatible", "publishable:fixture_incompatible", "readable:fixture_incompatible",
-			"replica_identity:fixture_incompatible", "replication_workers", "unlogged:fixture_incompatible",
+			"always_triggers:fixture_incompatible", "database_exists:gone", "event_triggers_privilege:fixture_incompatible",
+			"extensions_privilege", "forced_rls:fixture_incompatible", "large_objects:fixture_incompatible",
+			"publishable:fixture_incompatible", "readable:fixture_incompatible", "replica_identity:fixture_incompatible",
+			"replica_identity_type:fixture_incompatible", "replication_workers", "roles_membership", "roles_owners",
+			"schema_owners:fixture_incompatible", "unlogged:fixture_incompatible",
 		},
 		"warning": {
 			"event_triggers:fixture_incompatible", "foreign_tables:fixture_incompatible",
-			"materialized_views:fixture_incompatible", "sequences:fixture_ready",
+			"materialized_views:fixture_incompatible", "database_settings:fixture_incompatible",
+			"publications:fixture_incompatible",
 		},
 	}
 	slices.Sort(found["blocker"])

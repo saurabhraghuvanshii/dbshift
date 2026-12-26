@@ -80,6 +80,23 @@ type DatabaseInventory struct {
 	NotReadable       Listing
 	NotOwned          Listing
 	EventTriggers     Listing
+	// AlwaysTriggers also fire for replicated changes.
+	AlwaysTriggers Listing
+	// ForcedRLS tables hide rows even from their owner.
+	ForcedRLS Listing
+	// Uncomparable tables identify rows by all columns, but have a column
+	// whose values cannot be compared.
+	Uncomparable Listing
+	// Misplaced objects belong to a role that may not create objects in their
+	// schema by right of ownership.
+	Misplaced Listing
+	// ExtensionData are extensions that keep rows of their own.
+	ExtensionData Listing
+	Publications  Listing
+	// Grantees are roles mentioned in privileges and policies.
+	Grantees []string
+	// Settings are names of settings made for this database.
+	Settings []string
 }
 
 // Inventory is everything the compatibility scanner knows about a server.
@@ -88,9 +105,11 @@ type Inventory struct {
 	// Platform is the build target, such as x86_64-pc-linux-gnu.
 	Platform string
 	// Settings lacks any setting this role may not read.
-	Settings              map[string]string
-	Roles                 []string
-	LoginRoles            []string
+	Settings   map[string]string
+	Roles      []string
+	LoginRoles []string
+	// SettableRoles are those the connected role may act as.
+	SettableRoles         []string
 	CanCreateDatabases    bool
 	CanCreateSubscription bool
 	UsedSlots             int
@@ -101,8 +120,10 @@ type Inventory struct {
 	LastArchived          *time.Time
 	LastArchiveFailure    *time.Time
 	AvailableExtensions   map[string][]string
-	Collations            map[string]Collation
-	Contents              []DatabaseInventory
+	// SuperuserExtensions are those only a superuser may create.
+	SuperuserExtensions []string
+	Collations          map[string]Collation
+	Contents            []DatabaseInventory
 }
 
 // Database returns the named database, or nil.
@@ -119,6 +140,7 @@ var inventorySettings = []string{
 	"archive_command", "archive_library", "archive_mode", "block_size", "data_checksums", "full_page_writes",
 	"max_active_replication_origins", "max_connections", "max_locks_per_transaction",
 	"max_logical_replication_workers", "max_prepared_transactions", "max_replication_slots",
+	"log_min_duration_statement", "log_statement",
 	"max_wal_senders", "max_worker_processes", "segment_size", "shared_preload_libraries", "wal_block_size",
 	"wal_keep_size", "wal_level", "wal_log_hints", "wal_segment_size",
 }
@@ -174,11 +196,14 @@ func (i *Inventory) readServer(ctx context.Context, tx pgx.Tx) error {
 	}
 
 	// pg_create_subscription exists from PostgreSQL 16; before that only a
-	// superuser can create subscriptions.
+	// superuser can create subscriptions. The SET privilege is new there too.
 	err = tx.QueryRow(ctx, `
 		SELECT coalesce(substring(version() FROM ' on ([^ ,]+)'), ''),
 		       ARRAY(SELECT rolname::text FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY 1),
 		       ARRAY(SELECT rolname::text FROM pg_roles WHERE rolname !~ '^pg_' AND rolcanlogin ORDER BY 1),
+		       ARRAY(SELECT rolname::text FROM pg_roles s WHERE pg_has_role(s.oid,
+		           CASE WHEN current_setting('server_version_num')::int < 160000 THEN 'MEMBER' ELSE 'SET' END) ORDER BY 1),
+		       ARRAY(SELECT DISTINCT name::text FROM pg_available_extension_versions WHERE superuser AND NOT trusted ORDER BY 1),
 		       r.rolsuper OR r.rolcreatedb,
 		       r.rolsuper OR EXISTS (SELECT FROM pg_roles s WHERE s.rolname = 'pg_create_subscription' AND pg_has_role(s.oid, 'USAGE')),
 		       (SELECT count(*) FROM pg_replication_slots),
@@ -190,7 +215,7 @@ func (i *Inventory) readServer(ctx context.Context, tx pgx.Tx) error {
 		       (SELECT last_archived_time FROM pg_stat_archiver),
 		       (SELECT last_failed_time FROM pg_stat_archiver)
 		FROM pg_roles r WHERE r.rolname = current_user`).Scan(
-		&i.Platform, &i.Roles, &i.LoginRoles, &i.CanCreateDatabases, &i.CanCreateSubscription,
+		&i.Platform, &i.Roles, &i.LoginRoles, &i.SettableRoles, &i.SuperuserExtensions, &i.CanCreateDatabases, &i.CanCreateSubscription,
 		&i.UsedSlots, &i.UsedSenders, &i.PreparedTransactions, &i.Subscriptions.Count, &i.Subscriptions.Examples,
 		&i.Tablespaces, &i.LastArchived, &i.LastArchiveFailure)
 	if err != nil {
@@ -268,6 +293,30 @@ const userRelations = `
 		                  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 	)`
 
+// Everyone who owns something that a schema dump contains. Objects of the
+// bootstrap superuser are missing from pg_shdepend, so the common kinds are
+// read from their own catalogs.
+const objectOwners = `
+	SELECT datdba FROM pg_database WHERE datname = current_database()
+	UNION SELECT relowner FROM rel
+	UNION SELECT nspowner FROM pg_namespace n WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+		AND NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = 'pg_namespace'::regclass AND x.objid = n.oid AND x.deptype = 'e')
+	UNION SELECT proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+		AND NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = 'pg_proc'::regclass AND x.objid = p.oid AND x.deptype = 'e')
+	UNION SELECT typowner FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+		WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' AND typtype IN ('d', 'e', 'r')
+		AND NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
+	UNION SELECT refobjid FROM pg_shdepend s
+		WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND s.refclassid = 'pg_authid'::regclass AND s.deptype = 'o'
+		AND s.classid NOT IN ('pg_class'::regclass, 'pg_namespace'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass,
+			'pg_extension'::regclass, 'pg_publication'::regclass, 'pg_largeobject'::regclass)
+		AND NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = s.classid AND x.objid = s.objid AND x.deptype = 'e')`
+
+// Built-in types without an equality that replication could use.
+const incomparable = "'{json,xml,point,line,lseg,box,path,polygon,circle}'::regtype[]"
+
 func (d *DatabaseInventory) read(ctx context.Context, tx pgx.Tx) error {
 	err := tx.QueryRow(ctx, userRelations+`
 		SELECT has_database_privilege(current_database(), 'CREATE'),
@@ -279,14 +328,21 @@ func (d *DatabaseInventory) read(ctx context.Context, tx pgx.Tx) error {
 		              AND NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = 'pg_proc'::regclass AND x.objid = p.oid AND x.deptype = 'e')),
 		       (SELECT count(*) FROM rel WHERE relkind = 'S'),
 		       (SELECT count(*) FROM pg_largeobject_metadata),
-		       ARRAY(SELECT DISTINCT pg_get_userbyid(relowner)::text FROM rel ORDER BY 1),
+		       ARRAY(SELECT DISTINCT pg_get_userbyid(o)::text AS name FROM (`+objectOwners+`) owners(o)
+		             WHERE pg_get_userbyid(o) !~ '^pg_' ORDER BY 1),
+		       ARRAY(SELECT DISTINCT pg_get_userbyid(refobjid)::text FROM pg_shdepend s
+		             WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+		               AND s.refclassid = 'pg_authid'::regclass AND s.deptype IN ('a', 'r')
+		               AND pg_get_userbyid(refobjid) !~ '^pg_' ORDER BY 1),
+		       ARRAY(SELECT DISTINCT split_part(c, '=', 1) FROM pg_db_role_setting s, unnest(s.setconfig) c
+		             WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY 1),
 		       ARRAY(SELECT DISTINCT s.spcname::text FROM pg_tablespace s
 		             WHERE s.spcname NOT IN ('pg_default', 'pg_global')
 		               AND (s.oid IN (SELECT reltablespace FROM rel)
 		                    OR s.oid = (SELECT dattablespace FROM pg_database WHERE datname = current_database()))
 		             ORDER BY 1)`).Scan(
 		&d.CanCreate, &d.Tables, &d.LargestTable, &d.LargestBytes, &d.UserObjects, &d.Sequences,
-		&d.LargeObjects, &d.Owners, &d.Tablespaces)
+		&d.LargeObjects, &d.Owners, &d.Grantees, &d.Settings, &d.Tablespaces)
 	if err != nil {
 		return err
 	}
@@ -326,10 +382,24 @@ func (d *DatabaseInventory) read(ctx context.Context, tx pgx.Tx) error {
 		{&d.Unlogged, "SELECT label FROM rel WHERE relkind = 'r' AND relpersistence = 'u'"},
 		{&d.MaterializedViews, "SELECT label FROM rel WHERE relkind = 'm'"},
 		{&d.ForeignTables, "SELECT label FROM rel WHERE relkind = 'f'"},
-		{&d.NotReadable, `SELECT label FROM rel WHERE relkind IN ('r', 'p')
+		{&d.NotReadable, `SELECT label FROM rel WHERE relkind IN ('r', 'p', 'S')
 			AND NOT (has_table_privilege(oid, 'SELECT') AND has_schema_privilege(relnamespace, 'USAGE'))`},
 		{&d.NotOwned, "SELECT label FROM rel WHERE relkind IN ('r', 'p') AND NOT pg_has_role(relowner, 'USAGE')"},
 		{&d.EventTriggers, "SELECT evtname::text AS label FROM pg_event_trigger WHERE evtenabled <> 'D'"},
+		{&d.AlwaysTriggers, `SELECT format('%s on %s', tgname, label) AS label FROM rel JOIN pg_trigger t ON t.tgrelid = rel.oid
+			WHERE t.tgenabled IN ('A', 'R') AND NOT t.tgisinternal`},
+		{&d.ForcedRLS, "SELECT label FROM rel WHERE relkind IN ('r', 'p') AND relrowsecurity AND relforcerowsecurity"},
+		{&d.Uncomparable, `SELECT DISTINCT label FROM rel JOIN pg_attribute a ON a.attrelid = rel.oid AND a.attnum > 0 AND NOT a.attisdropped
+			JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type b ON b.oid = t.typbasetype
+			WHERE relkind IN ('r', 'p') AND relreplident = 'f' AND (coalesce(b.oid, t.oid) = ANY (` + incomparable + `)
+				OR coalesce(b.typelem, t.typelem) = ANY (` + incomparable + `) AND coalesce(b.typcategory, t.typcategory) = 'A')`},
+		{&d.Misplaced, `SELECT label FROM rel JOIN pg_namespace n ON n.oid = relnamespace
+			WHERE relkind NOT IN ('i', 'I', 't') AND NOT pg_has_role(relowner, nspowner, 'USAGE')
+			UNION SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' AND NOT pg_has_role(proowner, nspowner, 'USAGE')
+			AND NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = 'pg_proc'::regclass AND x.objid = p.oid AND x.deptype = 'e')`},
+		{&d.ExtensionData, "SELECT extname::text AS label FROM pg_extension WHERE extconfig IS NOT NULL"},
+		{&d.Publications, "SELECT pubname::text AS label FROM pg_publication"},
 	} {
 		err := tx.QueryRow(ctx, userRelations+`, found AS (`+query.sql+`)
 			SELECT (SELECT count(*) FROM found), ARRAY(SELECT label::text FROM found ORDER BY 1 LIMIT 20)`).Scan(

@@ -5,7 +5,7 @@ import { isWorking, stateNames, workingStates } from "@/lib/runs";
 import type { Migration, Permission, Run } from "@/lib/types";
 import { RunActions } from "./run-actions";
 
-function explain(run: Run): string {
+function explain(run: Run, logical: boolean): string {
   if (run.finished_at !== null) {
     if (run.state === "COMPLETED" && run.mode === "dry_run")
       return "Every step was gone through. No database was changed.";
@@ -15,7 +15,9 @@ function explain(run: Run): string {
     if (run.last_error)
       return `Cannot finish the abort yet. ${run.last_error} Next attempt ${formatTime(run.next_attempt_at)}.`;
     return run.mode === "live"
-      ? "Aborting: putting the original target back and removing the replication slot…"
+      ? logical
+        ? "Aborting: removing the databases from the target, and the replication slots and publications from the source…"
+        : "Aborting: putting the original target back and removing the replication slot…"
       : "Aborting…";
   }
   if (run.state === "NEEDS_INTERVENTION") return run.last_error;
@@ -98,7 +100,7 @@ export function RunSection({
             </p>
             <p className="text-secondary mt-1">
               {run
-                ? explain(run)
+                ? explain(run, migration.strategy === "logical")
                 : "A dry run practises the whole process, including approvals, without changing a database."}
             </p>
           </div>

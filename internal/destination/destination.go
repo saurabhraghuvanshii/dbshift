@@ -104,3 +104,20 @@ func (p Policy) dialer(loopbackOnly bool) *net.Dialer {
 		},
 	}
 }
+
+// Resolve returns an allowed address for a host. It is for programs that make
+// their own connections: give them the address, not the name, so that they
+// cannot end up anywhere else.
+func (p Policy) Resolve(ctx context.Context, host string, port int, loopbackOnly bool) (netip.Addr, error) {
+	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, ip := range found {
+		ip = ip.Unmap()
+		if p.Allows(netip.AddrPortFrom(ip, uint16(port))) && (!loopbackOnly || ip.IsLoopback()) {
+			return ip, nil
+		}
+	}
+	return netip.Addr{}, ErrBlocked
+}

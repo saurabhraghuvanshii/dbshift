@@ -2,8 +2,13 @@ import { AutoRefresh } from "@/components/auto-refresh";
 import { Panel, Section } from "@/components/ui";
 import { load } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import { copyProgress, replicationState } from "@/lib/replication";
-import type { Replication } from "@/lib/types";
+import {
+  copyProgress,
+  databaseState,
+  replicationState,
+  type State,
+} from "@/lib/replication";
+import type { LogicalReplication, Plan, Replication } from "@/lib/types";
 
 const marks = {
   good: ["✓", "text-good"],
@@ -12,8 +17,7 @@ const marks = {
 } as const;
 
 /** One line on how replication is going. */
-export function ReplicationState({ measured }: { measured: Replication }) {
-  const { level, text } = replicationState(measured);
+export function ReplicationState({ state: { level, text } }: { state: State }) {
   const [mark, color] = marks[level];
   return (
     <span className={color}>
@@ -28,18 +32,122 @@ function bytes(value: number | null | undefined) {
   return value === null || value === undefined ? unknown : formatBytes(value);
 }
 
+function NotMeasured() {
+  return (
+    <Section title="Replication">
+      <Panel>Replication could not be measured just now.</Panel>
+    </Section>
+  );
+}
+
+function Facts({ facts }: { facts: [string, string][] }) {
+  return (
+    <dl className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-[14rem_1fr]">
+      {facts.map(([name, value]) => (
+        <div key={name} className="sm:contents">
+          <dt className="text-secondary">{name}</dt>
+          <dd className="font-mono break-all">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function slotFacts(
+  source: Pick<NonNullable<Replication["source"]>, "slot"> | null,
+): [string, string][] {
+  return [
+    [
+      "WAL kept on the source",
+      source?.slot ? bytes(source.slot.retained_bytes) : unknown,
+    ],
+    [
+      "Replication slot",
+      source
+        ? source.slot
+          ? `${source.slot.active ? "in use" : "not in use"}, ${source.slot.wal_status || "no WAL reserved"}`
+          : "missing"
+        : unknown,
+    ],
+  ];
+}
+
+const time = (at: string) => new Date(at).toISOString().slice(11, 19);
+
 /** What both servers of a live run say right now. */
-export async function ReplicationSection({ id }: { id: string }) {
+export function ReplicationSection({
+  id,
+  strategy,
+}: Pick<Plan, "id" | "strategy">) {
+  return strategy === "logical" ? <Logical id={id} /> : <Physical id={id} />;
+}
+
+async function Logical({ id }: { id: string }) {
+  const result = await load<LogicalReplication>(
+    `/v1/migrations/${encodeURIComponent(id)}/replication`,
+  );
+  if (result.state !== "ok") return <NotMeasured />;
+  const { databases, measured_at } = result.data;
+  return (
+    <Section title="Replication">
+      <AutoRefresh everyMs={3000} />
+      {databases.map((database) => {
+        const { name, source, target } = database;
+        return (
+          <Panel key={name}>
+            <h3 className="font-mono break-all">{name}</h3>
+            <p
+              className="mt-1 text-base"
+              role="status"
+              aria-label={`Replication of ${name}`}
+            >
+              <ReplicationState state={databaseState(database)} />
+            </p>
+            {database.source_problem && (
+              <p className="mt-2">Source: {database.source_problem}</p>
+            )}
+            {database.target_problem && (
+              <p className="mt-2">Target: {database.target_problem}</p>
+            )}
+            <Facts
+              facts={[
+                [
+                  "Tables copied",
+                  target
+                    ? `${target.ready_tables} of ${target.tables}`
+                    : unknown,
+                ],
+                [
+                  "Not yet confirmed by the target",
+                  bytes(source?.confirmed_behind),
+                ],
+                ["Source position", source?.position ?? unknown],
+                [
+                  "Errors so far",
+                  target
+                    ? `${target.copy_errors} while copying, ${target.apply_errors} while applying`
+                    : unknown,
+                ],
+                ...slotFacts(source),
+              ]}
+            />
+          </Panel>
+        );
+      })}
+      <p className="text-secondary mt-3 text-xs">
+        Measured {time(measured_at)} UTC. WAL kept for the slots uses disk space
+        on the source, and grows while the target is away. PostgreSQL tries
+        again after an error, so a restart of the source also adds to the count.
+      </p>
+    </Section>
+  );
+}
+
+async function Physical({ id }: { id: string }) {
   const result = await load<Replication>(
     `/v1/migrations/${encodeURIComponent(id)}/replication`,
   );
-  if (result.state !== "ok") {
-    return (
-      <Section title="Replication">
-        <Panel>Replication could not be measured just now.</Panel>
-      </Section>
-    );
-  }
+  if (result.state !== "ok") return <NotMeasured />;
   const measured = result.data;
   const { source, target, agent } = measured;
   const progress = copyProgress(agent);
@@ -67,7 +175,7 @@ export async function ReplicationSection({ id }: { id: string }) {
       <AutoRefresh everyMs={3000} />
       <Panel>
         <p className="text-base" role="status" aria-label="Replication">
-          <ReplicationState measured={measured} />
+          <ReplicationState state={replicationState(measured)} />
         </p>
         {progress && (
           <div className="mt-3">
@@ -95,32 +203,10 @@ export async function ReplicationSection({ id }: { id: string }) {
               </p>
             ),
         )}
-        <dl className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-[14rem_1fr]">
-          {[
-            ...facts,
-            [
-              "WAL kept on the source",
-              source?.slot ? bytes(source.slot.retained_bytes) : unknown,
-            ],
-            [
-              "Replication slot",
-              source
-                ? source.slot
-                  ? `${source.slot.active ? "in use" : "not in use"}, ${source.slot.wal_status || "no WAL reserved"}`
-                  : "missing"
-                : unknown,
-            ],
-          ].map(([name, value]) => (
-            <div key={name} className="sm:contents">
-              <dt className="text-secondary">{name}</dt>
-              <dd className="font-mono break-all">{value}</dd>
-            </div>
-          ))}
-        </dl>
+        <Facts facts={[...facts, ...slotFacts(source)]} />
         <p className="text-secondary mt-3 text-xs">
-          Measured {new Date(measured.measured_at).toISOString().slice(11, 19)}{" "}
-          UTC. WAL kept for the slot uses disk space on the source, and grows
-          while the target is away.
+          Measured {time(measured.measured_at)} UTC. WAL kept for the slot uses
+          disk space on the source, and grows while the target is away.
         </p>
       </Panel>
     </Section>

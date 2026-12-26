@@ -28,59 +28,8 @@ type Measurement struct {
 	Problem string `json:"problem"`
 }
 
-const (
-	measureTimeout = 4 * time.Second // the console waits five
-	measureAge     = 2 * time.Second
-)
-
-// Monitor measures replication on request. However many people watch a run, it
-// asks the servers at most once every two seconds.
-type Monitor struct {
-	mu   sync.Mutex
-	runs map[string]*measured
-}
-
-type measured struct {
-	mu   sync.Mutex
-	last Measurement
-}
-
-// NewMonitor returns an empty Monitor.
-func NewMonitor() *Monitor { return &Monitor{runs: map[string]*measured{}} }
-
-// Measure returns a recent measurement of a run.
-func (m *Monitor) Measure(ctx context.Context, s scan.Scanner, migrationID, runID string) (Measurement, error) {
-	m.mu.Lock()
-	for id, entry := range m.runs {
-		if entry.mu.TryLock() {
-			if id != runID && time.Since(entry.last.MeasuredAt) > time.Minute {
-				delete(m.runs, id)
-			}
-			entry.mu.Unlock()
-		}
-	}
-	entry := m.runs[runID]
-	if entry == nil {
-		entry = &measured{}
-		m.runs[runID] = entry
-	}
-	m.mu.Unlock()
-
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if time.Since(entry.last.MeasuredAt) < measureAge {
-		return entry.last, nil
-	}
-	found, err := measure(ctx, s, migrationID, runID)
-	if err == nil {
-		entry.last = found
-	}
-	return found, err
-}
-
-func measure(ctx context.Context, s scan.Scanner, migrationID, runID string) (Measurement, error) {
-	ctx, cancel := context.WithTimeout(ctx, measureTimeout)
-	defer cancel()
+// Measure asks both servers and the agent.
+func Measure(ctx context.Context, s scan.Scanner, migrationID, runID string) (Measurement, error) {
 	p, err := load(ctx, s, migrationID, runID)
 	if err != nil {
 		return Measurement{}, err

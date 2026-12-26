@@ -87,6 +87,9 @@ type Plan struct {
 	// Agent is what is known about the target's agent. Only physical plans
 	// need one.
 	Agent Agent
+	// CanCopySchema is whether DBShift has a pg_dump that fits both servers.
+	// Only logical plans need one.
+	CanCopySchema bool
 }
 
 // Agent describes the program that would replace the target's data.
@@ -142,6 +145,7 @@ func Evaluate(plan Plan, source, target *postgres.Inventory) Report {
 		s.logicalTarget()
 		s.logicalObjects()
 		s.roles()
+		s.restore()
 	}
 	s.backups()
 	capacity := s.capacity()
@@ -595,27 +599,28 @@ func (s *scan) logicalTarget() {
 		s.block("subscription_privilege", "The target role cannot create subscriptions", "", fix)
 	}
 	for _, database := range s.moving {
-		existing := s.target.Database(database.Name)
 		id := "target_database:" + database.Name
 		switch {
-		case existing == nil && s.target.CanCreateDatabases:
-			s.pass(id, "Database "+database.Name+" can be created on the target", "")
-		case existing == nil:
-			s.block(id, "Database "+database.Name+" does not exist on the target", "The target role may not create it.",
-				"Create it with the same encoding and locale, or give the role CREATEDB.")
-		case existing.Unreadable != "":
-			s.block(id, "Target database "+database.Name+" could not be checked", existing.Unreadable, "Let the target role connect to it.")
-		case existing.UserObjects > 0 || existing.LargeObjects > 0:
-			s.block(id, "Target database "+database.Name+" is not empty", "Existing rows could clash with copied ones.",
-				"Use an empty database. Do not empty this one unless you are sure nobody needs it.")
-		case existing.Encoding != database.Encoding:
-			s.block(id, "Target database "+database.Name+" has another encoding", "Some text may be impossible to store.",
-				"Recreate it with encoding "+database.Encoding+".", "Source "+database.Encoding, "Target "+existing.Encoding)
-		case !existing.CanCreate:
-			s.block(id, "The target role cannot create objects in "+database.Name, "", "Grant it CREATE on the database.")
+		case s.target.Database(database.Name) != nil:
+			s.block(id, "The target already has a database named "+database.Name,
+				"DBShift creates the database itself, so that an abort can remove exactly what the run made.",
+				"Rename or drop it on the target if nobody needs it.")
+		case !s.target.CanCreateDatabases:
+			s.block(id, "The target role cannot create databases", "", "Run ALTER ROLE ... CREATEDB for it on the target.")
 		default:
-			s.pass(id, "Target database "+database.Name+" is empty and usable", "")
+			s.pass(id, "Database "+database.Name+" can be created on the target", "")
 		}
+	}
+	if s.target.Settings["log_statement"] == "all" || s.target.Settings["log_min_duration_statement"] == "0" {
+		s.warn("target_log", "The target logs every statement", "Its log would then hold the source role's password.",
+			"Set log_statement to ddl or less, and log_min_duration_statement above 0, during the migration.")
+	}
+	if s.plan.CanCopySchema {
+		s.pass("schema_tools", "DBShift can copy the schema", "")
+	} else {
+		s.block("schema_tools", "DBShift has no fitting pg_dump, pg_restore and psql",
+			fmt.Sprintf("It needs all three in one version from %d to %d, with the security fixes of August 2025.", major(s.source), major(s.target)),
+			"Install current releases where the control plane runs. If they are not on its PATH, set DBSHIFT_PG_BIN_DIRS.")
 	}
 }
 
@@ -636,9 +641,16 @@ func (s *scan) logicalObjects() {
 			"Add a primary key, or set REPLICA IDENTITY to a unique index or FULL.")
 		block(d.Unlogged, "unlogged", "Unlogged tables", "Logical replication skips them, so their data would be lost.",
 			"Run ALTER TABLE ... SET LOGGED, or drop them.")
-		block(d.NotReadable, "readable", "Tables the source role cannot read", "", "Grant it SELECT on them and USAGE on their schemas.")
+		block(d.NotReadable, "readable", "Tables or sequences the source role cannot read", "", "Grant it SELECT on them and USAGE on their schemas.")
 		block(d.NotOwned, "publishable", "Tables the source role cannot publish", "Only an owner can add a table to a publication.",
 			"Make the role a member of the roles that own them.")
+		block(d.AlwaysTriggers, "always_triggers", "Triggers that also fire for replicated changes",
+			"They already ran on the source, so their effects would happen twice.", "Set them to ENABLE TRIGGER, or drop them.")
+		block(d.ForcedRLS, "forced_rls", "Tables with forced row-level security", "Rows could be hidden from replication.",
+			"Run ALTER TABLE ... NO FORCE ROW LEVEL SECURITY, or use physical replication.")
+		block(d.Uncomparable, "replica_identity_type", "Tables whose rows cannot be compared",
+			"Their replica identity is FULL, but a column has a type such as json or xml, which has no equality.",
+			"Add a primary key and use it as the replica identity.")
 		if d.LargeObjects > 0 {
 			clean = false
 			s.block("large_objects:"+d.Name, "Large objects in "+d.Name,
@@ -666,8 +678,21 @@ func (s *scan) logicalObjects() {
 				"Review what they do.", examples(d.EventTriggers)...)
 		}
 		if d.Sequences > 0 {
-			s.warn("sequences:"+d.Name, "Sequences in "+d.Name,
-				fmt.Sprintf("Logical replication does not keep their values in step. Found: %d.", d.Sequences), "Their final values must be copied during cutover.")
+			s.pass("sequences:"+d.Name, "Sequences in "+d.Name+" can be copied",
+				fmt.Sprintf("DBShift copies their values again and again. The final ones follow the last write. Found: %d.", d.Sequences))
+		}
+		if d.ExtensionData.Count > 0 {
+			s.warn("extension_data:"+d.Name, "Extensions that keep data of their own in "+d.Name,
+				"DBShift creates them on the target, but does not copy rows in their tables.",
+				"Copy settings you made for them by hand.", examples(d.ExtensionData)...)
+		}
+		if d.Publications.Count > 0 {
+			s.warn("publications:"+d.Name, "Publications in "+d.Name, "They are not copied. Whoever subscribes to them has to move too.",
+				"Plan how each subscriber will be moved.", examples(d.Publications)...)
+		}
+		if len(d.Settings) > 0 {
+			s.warn("database_settings:"+d.Name, "Settings made for database "+d.Name, "ALTER DATABASE ... SET is not copied.",
+				"Repeat them on the target.", d.Settings...)
 		}
 	}
 }
@@ -675,9 +700,9 @@ func (s *scan) logicalObjects() {
 func (s *scan) roles() {
 	var owners, logins []string
 	for _, database := range s.moving {
-		for _, owner := range database.Owners {
-			if !slices.Contains(s.target.Roles, owner) && !slices.Contains(owners, owner) {
-				owners = append(owners, owner)
+		for _, role := range slices.Concat(database.Owners, database.Grantees) {
+			if !slices.Contains(s.target.Roles, role) && !slices.Contains(owners, role) {
+				owners = append(owners, role)
 			}
 		}
 	}
@@ -687,14 +712,60 @@ func (s *scan) roles() {
 		}
 	}
 	if owners != nil {
-		s.block("roles_owners", "The target lacks roles that own objects", "Logical replication does not copy roles.",
+		s.block("roles_owners", "The target lacks roles that own objects or hold privileges", "Logical replication does not copy roles.",
 			"Create these roles on the target.", owners...)
 	} else {
-		s.pass("roles_owners", "Every role that owns objects exists on the target", "")
+		s.pass("roles_owners", "Every role the schema mentions exists on the target", "")
 	}
 	if len(logins) > 0 {
 		s.warn("roles_logins", "Some login roles do not exist on the target", "Applications that use them could not connect after cutover.",
 			"Create the ones that are still needed.", logins...)
+	}
+}
+
+// restore checks that the target role may create the schema with its owners. A
+// superuser always may.
+func (s *scan) restore() {
+	if s.target.RoleSuperuser {
+		s.pass("restore_privilege", "The target role can create the whole schema", "It is a superuser.")
+		return
+	}
+	var foreign, extensions []string
+	clean := true
+	for _, d := range s.moving {
+		for _, owner := range d.Owners {
+			if slices.Contains(s.target.Roles, owner) && !slices.Contains(s.target.SettableRoles, owner) && !slices.Contains(foreign, owner) {
+				foreign = append(foreign, owner)
+			}
+		}
+		for _, extension := range d.Extensions {
+			// Every new database already has plpgsql.
+			if extension.Name != "plpgsql" && slices.Contains(s.target.SuperuserExtensions, extension.Name) {
+				extensions = append(extensions, extension.Name+" in "+d.Name)
+			}
+		}
+		if d.Misplaced.Count > 0 {
+			clean = false
+			s.block("schema_owners:"+d.Name, "Objects in "+d.Name+" whose owner does not own the schema",
+				"Only a superuser can recreate that on the target.",
+				"Use a superuser on the target, or give the schema to the objects' owner. For the public schema, that is the owner of the database.",
+				examples(d.Misplaced)...)
+		}
+		if d.EventTriggers.Count > 0 {
+			clean = false
+			s.block("event_triggers_privilege:"+d.Name, "Only a superuser can create the event triggers in "+d.Name, "",
+				"Use a superuser on the target, or drop them.", examples(d.EventTriggers)...)
+		}
+	}
+	if foreign != nil {
+		s.block("roles_membership", "The target role cannot create objects for their owners", "",
+			"On the target, grant these roles to it, or use a superuser.", foreign...)
+	}
+	if extensions != nil {
+		s.block("extensions_privilege", "Only a superuser can create some extensions", "", "Use a superuser on the target.", extensions...)
+	}
+	if clean && foreign == nil && extensions == nil {
+		s.pass("restore_privilege", "The target role can create the whole schema", "")
 	}
 }
 

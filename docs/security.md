@@ -68,6 +68,14 @@ The source's password reaches the agent over that connection. It is stored in a 
 
 A physical copy brings the source's roles and passwords with it. While a live run is in place, the target accepts the source's logins, not its own.
 
+## Logical replication
+
+- The target stores the source role's password in its subscription. Only superusers of the target can read it there. An abort removes it.
+- If the target logs every statement (`log_statement = all`), its log holds that password. The checks warn about this.
+- `pg_dump` and `psql` connect only to addresses on the allowlist. They get the password through their environment, which only the same user and root can read.
+- A source could hide `psql` commands in its schema. Fixed releases of `pg_restore` prevent that, so DBShift refuses older ones: it needs at least 15.14, 16.10, 17.6 or 18.0.
+- Errors from these programs go to the control plane log. `psql` is told not to quote the statements.
+
 ## Audit log
 
 DBShift records sign-ins, changes and refusals. Changes are saved together with their audit record, or not at all. The database rejects edits and deletions, but someone who controls the metadata database can still remove that protection. Export the log regularly if you need stronger evidence.

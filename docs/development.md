@@ -15,7 +15,10 @@
 | `internal/scan`                                             | Reads both servers of a plan and applies the rules         |
 | `internal/workflow`                                         | States of a run and the rules between them; no I/O         |
 | `internal/worker`                                           | Carries out runs; recovers interrupted ones                |
-| `internal/physical`                                         | Steps of a live physical run, and its measurements         |
+| `internal/physical`, `internal/logical`                     | Steps of live runs, and their measurements                 |
+| `internal/live`                                             | Lists every kind of run for the worker                     |
+| `internal/pgtools`                                          | Runs `pg_dump`, `pg_restore` and `psql`                    |
+| `internal/monitor`                                          | Limits how often servers are measured                      |
 | `internal/destination`, `internal/secret`                   | Destination allowlist; encryption of stored passwords      |
 | `internal/health`, `internal/httpserver`, `internal/config` | Shared service code                                        |
 | `apps/web`                                                  | Next.js console                                            |
@@ -38,6 +41,7 @@
 | `DBSHIFT_CONTROL_PLANE_ADDR`                                                               | control plane          | Listen address, default `127.0.0.1:8080`                      |
 | `DBSHIFT_GATEWAY_ADMIN_ADDR`                                                               | gateway                | Listen address, default `127.0.0.1:8081`                      |
 | `DBSHIFT_AGENT_CA_FILE`, `DBSHIFT_AGENT_CLIENT_CERT_FILE`, `DBSHIFT_AGENT_CLIENT_KEY_FILE` | control plane          | How it proves itself to agents. Defaults to the lab's         |
+| `DBSHIFT_PG_BIN_DIRS`                                                                      | control plane          | Where to find `pg_dump`, like `PATH`. Empty means `PATH`      |
 | `DBSHIFT_CONTROL_PLANE_URL`, `DBSHIFT_GATEWAY_ADMIN_URL`                                   | console server         | Where the services are                                        |
 
 Settings that contain `LAB` are used only by the Compose lab. The agent has [its own settings](agent.md#settings).
@@ -48,9 +52,11 @@ The lab identity provider has four made-up people who share `DBSHIFT_LAB_USER_PA
 
 `make lab-up` starts a source and a target PostgreSQL with TLS, and an agent on the target. When adding them, paste `.local/lab-tls/ca.crt` as the CA certificate. For a live run, also enter the replication address `lab-source:5432` for the source and the agent address `127.0.0.1:55443` for the target.
 
+For a logical run, run `make lab-workload` first and move the database `dbshift_workload`. The target already has the source's CA certificate.
+
 ### Look for lost writes
 
-`make lab-workload` writes to a database of its own, `dbshift_workload`, on the lab source for 30 seconds. It records what it attempted and what the server answered in `.local/workload.jsonl`, outside the databases it tests. `make lab-check` waits until the target has replayed the source's WAL, then compares:
+`make lab-workload` writes to a database of its own, `dbshift_workload`, on the lab source for 30 seconds. It records what it attempted and what the server answered in `.local/workload.jsonl`, outside the databases it tests. `make lab-check` waits until the target has everything the source has written, then compares:
 
 - **Lost:** acknowledged, but missing
 - **Changed, unexpected, wrong balances:** other damage
@@ -80,11 +86,13 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 18080 and 18081, so run only one at a time. Both need `psql`. The integration tests also start PostgreSQL 15, 16, 17 and 19.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 18080 and 18081. The integration tests run in six parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
 
 ## Troubleshooting
 
 **"The agent's address is not on the allowlist" after updating:** `.env` keeps its old settings. Set `DBSHIFT_ALLOWED_DESTINATIONS=127.0.0.1/32:55441-55443`, then restart `make dev`.
+
+**"The target cannot connect to the source" in a logical run:** the lab servers were started before they shared a CA certificate, or the source has no replication address. Run `make lab-up` again and set the address to `lab-source:5432`.
 
 **`cannot connect` or `password authentication failed` after recreating `.env`:** the database volume still has the old password. Restore the old `.env`. If you don't need the local data, delete the Compose volume `dbshift_metadata` and run `make bootstrap` again.
 
