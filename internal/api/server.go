@@ -115,6 +115,7 @@ func Handler(cfg Config) (http.Handler, error) {
 	mux.Handle("POST /v1/endpoints", s.allow(auth.WriteGateway, s.createEndpoint))
 	mux.Handle("GET /v1/endpoints/{id}", s.allow(auth.ReadGateway, s.getEndpoint))
 	mux.Handle("PUT /v1/endpoints/{id}/state", s.allow(auth.WriteGateway, s.setEndpointState))
+	mux.Handle("PUT /v1/endpoints/{id}/settings", s.allow(auth.WriteGateway, s.setEndpointSettings))
 	mux.Handle("DELETE /v1/endpoints/{id}", s.allow(auth.WriteGateway, s.deleteEndpoint))
 	mux.Handle("GET /v1/audit", s.allow(auth.ReadAudit, s.listAudit))
 	mux.Handle("GET /v1/audit/export", s.allow(auth.ReadAudit, s.exportAudit))
@@ -307,8 +308,12 @@ func (s *Server) storeError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusConflict, "database_routed", "This database already has an endpoint. Two could lead its writes to different servers.")
 	case errors.Is(err, metadata.ErrNotRoutable):
 		writeError(w, http.StatusConflict, "not_routable", "An endpoint needs a source connection to a primary server that has this database.")
+	case errors.Is(err, metadata.ErrNotStandby):
+		writeError(w, http.StatusConflict, "not_standby", "A reader needs a source connection to a standby. On a primary it could write.")
+	case errors.Is(err, metadata.ErrNoPool):
+		invalid(w, "Enter the password of the pool's role.")
 	case errors.Is(err, metadata.ErrEndpointServer):
-		writeError(w, http.StatusConflict, "endpoint_server", "A gateway endpoint uses this connection, so it must stay a source and lead to the same primary server.")
+		writeError(w, http.StatusConflict, "endpoint_server", "A gateway endpoint uses this connection, so it must stay a source and lead to the same server in the same role.")
 	case errors.Is(err, metadata.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "last_admin", "Make someone else an admin first. There must always be one.")
 	default:

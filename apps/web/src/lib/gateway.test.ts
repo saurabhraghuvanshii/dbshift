@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { endpointState, gatewayHost, strays } from "./gateway";
-import type { EndpointStatus, GatewayView } from "./types";
+import { endpointState, freePorts, gatewayHost, strays } from "./gateway";
+import type { Endpoint, EndpointStatus, GatewayView } from "./types";
 
 const live: EndpointStatus = {
   route: {
@@ -16,6 +16,9 @@ const live: EndpointStatus = {
   reachable: true,
   checked_at: null,
   problem: "",
+  broken: false,
+  drain_until: null,
+  pool: null,
   active: 0,
   total: 0,
   refused: 0,
@@ -26,7 +29,12 @@ const live: EndpointStatus = {
 const view = (...endpoints: EndpointStatus[]): GatewayView => ({
   configured: true,
   problem: "",
-  status: { started_at: "", listen_host: "127.0.0.1", endpoints },
+  status: {
+    started_at: "",
+    listen_host: "127.0.0.1",
+    pooler: { version: "1.26.2", problem: "" },
+    endpoints,
+  },
   ports: "6432-6441",
   host: "",
 });
@@ -40,6 +48,12 @@ test("an endpoint is open only if the gateway says so", () => {
   expect(text({ reachable: false })).toBe("Server not reachable");
   expect(text({ listening: false })).toBe("Port not available");
   expect(text({ route: { ...live.route, state: "closed" } })).toBe("Closed");
+  expect(text({ active: 2, route: { ...live.route, state: "closed" } })).toBe(
+    "Closing, 2 left",
+  );
+  expect(text({ pool: { problem: "x" } as EndpointStatus["pool"] })).toBe(
+    "Open, but the pool does not work",
+  );
   expect(text({}, { ...endpoint, epoch: 3 })).toBe("Waiting for the gateway");
   expect(text({}, { ...endpoint, problem: "x" })).toBe(
     "Does not follow its route",
@@ -64,4 +78,13 @@ test("the configured name comes before the listen address", () => {
   expect(gatewayHost({ ...view(), host: "db.example.com" })).toBe(
     "db.example.com",
   );
+});
+
+test("ports of endpoints and of pools are taken", () => {
+  const endpoints = [
+    { port: 6432, settings: { pool: { listen: 6434 } } },
+    { port: 6435, settings: {} },
+  ] as Endpoint[];
+  expect(freePorts("6432-6436", endpoints)).toEqual([6433, 6436]);
+  expect(freePorts("", [])).toEqual([]);
 });

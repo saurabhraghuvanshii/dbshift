@@ -37,6 +37,7 @@ type gate struct {
 	admin  string // address of the gateway's control API
 	remote *gateway.Client
 	ports  gateway.Ports
+	state  string // directory
 	// kill ends the gateway without warning. start runs it again with the
 	// routes it had.
 	kill, start func()
@@ -55,10 +56,10 @@ func newGate(t *testing.T) *gate {
 	g := &gate{admin: listener.Addr().String(), ports: ports}
 	_ = listener.Close()
 	g.remote = &gateway.Client{URL: &url.URL{Scheme: "http", Host: g.admin}, Token: os.Getenv("DBSHIFT_GATEWAY_TOKEN")}
-	state := t.TempDir()
+	g.state = t.TempDir()
 	g.start = func() {
 		// It must work without the metadata database.
-		g.kill = launch(t, "gateway", g.admin, []string{"DBSHIFT_GATEWAY_ADMIN_ADDR=" + g.admin, "DBSHIFT_GATEWAY_STATE_DIR=" + state, "DBSHIFT_METADATA_URL="})
+		g.kill = launch(t, "gateway", g.admin, []string{"DBSHIFT_GATEWAY_ADMIN_ADDR=" + g.admin, "DBSHIFT_GATEWAY_STATE_DIR=" + g.state, "DBSHIFT_METADATA_URL="})
 	}
 	g.start()
 	s := newStackWith(t, func(cfg *api.Config) {
@@ -74,7 +75,7 @@ func (g *gate) source() string {
 }
 
 func (g *gate) request(connectionID string, port int, changes map[string]any) map[string]any {
-	body := map[string]any{"name": "app " + strconv.Itoa(port), "port": port, "connection_id": connectionID, "database": "postgres", "reason": "test"}
+	body := map[string]any{"name": "app " + strconv.Itoa(port), "role": "writer", "port": port, "connection_id": connectionID, "database": "postgres", "reason": "test"}
 	for key, value := range changes {
 		body[key] = value
 	}
@@ -298,9 +299,18 @@ func TestGatewayRemovesEndpoints(t *testing.T) {
 	g.expect(204, "", "DELETE", "/v1/connections/"+source, map[string]any{"reason": "test"})
 }
 
+func (g *gate) box() *secret.Box {
+	g.t.Helper()
+	box, err := secret.NewBox(os.Getenv("DBSHIFT_SECRET_KEY"))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return box
+}
+
 func (g *gate) assertSynced() {
 	g.t.Helper()
-	if _, err := routing.New(slog.New(slog.DiscardHandler), metadata.NewStore(g.pool, nil), g.remote).Sync(g.t.Context()); err != nil {
+	if _, err := routing.New(slog.New(slog.DiscardHandler), metadata.NewStore(g.pool, g.box()), g.remote).Sync(g.t.Context()); err != nil {
 		g.t.Fatal(err)
 	}
 }
@@ -338,7 +348,7 @@ func TestGatewayOutlivesTheControlPlane(t *testing.T) {
 	// A change made meanwhile takes effect once a control plane is back.
 	id := strings.TrimPrefix(path, "/v1/endpoints/")
 	who := auth.Principal{Kind: auth.KindSystem, Label: "test"}
-	if err := metadata.NewStore(g.pool, nil).SetEndpointState(t.Context(), who, id, 1, gateway.Closed, "test"); err != nil {
+	if err := metadata.NewStore(g.pool, nil).SetEndpointState(t.Context(), who, id, 1, gateway.Closed, 0, "test"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(3 * time.Second) // longer than the control plane takes
@@ -406,12 +416,14 @@ func TestGatewayEndpointRules(t *testing.T) {
 		code    string
 		changes map[string]any
 	}{
-		"a target":         {409, "not_routable", map[string]any{"connection_id": target}},
-		"unknown database": {409, "not_routable", map[string]any{"database": "nope"}},
-		"unknown server":   {404, "not_found", map[string]any{"connection_id": "00000000-0000-4000-8000-000000000000"}},
-		"port":             {400, "invalid", map[string]any{"port": low - 1}},
-		"no reason":        {400, "invalid", map[string]any{"reason": ""}},
-		"no name":          {400, "invalid", map[string]any{"name": ""}},
+		"a target":          {409, "not_routable", map[string]any{"connection_id": target}},
+		"unknown database":  {409, "not_routable", map[string]any{"database": "nope"}},
+		"reader on primary": {409, "not_standby", map[string]any{"role": "reader"}},
+		"unknown role":      {400, "invalid", map[string]any{"role": "both"}},
+		"unknown server":    {404, "not_found", map[string]any{"connection_id": "00000000-0000-4000-8000-000000000000"}},
+		"port":              {400, "invalid", map[string]any{"port": low - 1}},
+		"no reason":         {400, "invalid", map[string]any{"reason": ""}},
+		"no name":           {400, "invalid", map[string]any{"name": ""}},
 	} {
 		if status, body := g.do("POST", "/v1/endpoints", g.request(source, low, c.changes)); status != c.status {
 			t.Errorf("%s: %d %v, want %d %s", name, status, body, c.status, c.code)
@@ -431,11 +443,7 @@ func TestGatewayEndpointRules(t *testing.T) {
 	}
 
 	// The same server at another address is a new route.
-	box, err := secret.NewBox(os.Getenv("DBSHIFT_SECRET_KEY"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := metadata.NewStore(g.pool, box)
+	store := metadata.NewStore(g.pool, g.box())
 	known, err := store.Connection(t.Context(), source)
 	if err != nil {
 		t.Fatal(err)
@@ -444,6 +452,14 @@ func TestGatewayEndpointRules(t *testing.T) {
 		Username: known.Username, Password: secret.Value(os.Getenv("DBSHIFT_LAB_POSTGRES_PASSWORD")), TLSMode: known.TLSMode, CACert: known.CACert}
 	if err := store.ReplaceConnection(t.Context(), auth.Principal{Kind: auth.KindSystem, Label: "test"}, source, moved, &known.Discovery); err != nil {
 		t.Fatal(err)
+	}
+	// A promoted copy says it is the same server, but has another timeline.
+	promoted := known.Discovery
+	promoted.Timeline++
+	elsewhere := moved
+	elsewhere.Host = "127.0.0.1"
+	if err := store.ReplaceConnection(t.Context(), auth.Principal{Kind: auth.KindSystem, Label: "test"}, source, elsewhere, &promoted); !errors.Is(err, metadata.ErrEndpointServer) {
+		t.Errorf("the writer could move to a promoted copy: %v", err)
 	}
 	g.assertSynced()
 	if got := g.expect(200, "", "GET", path, nil); got["epoch"] != 2.0 || got["backend_host"] != "localhost" || got["acked_at"] == nil {

@@ -477,3 +477,141 @@ func TestParsePorts(t *testing.T) {
 		}
 	}
 }
+
+func TestDrainLetsConnectionsFinish(t *testing.T) {
+	g, _ := run(t, config(t))
+	route := Route{ID: "a", Name: "app", Listen: freePort(t), State: Open, Host: "127.0.0.1", Port: server(t, "one"), Epoch: 1}
+	apply(t, g, route)
+	quick, slow := dial(t, route.Listen), dial(t, route.Listen)
+	greeting(quick)
+	greeting(slow)
+
+	route.State, route.Epoch, route.Drain = Closed, 2, 1
+	started := time.Now()
+	assertCode(t, g.Apply(t.Context(), route), Pending)
+	if name := greeting(dial(t, route.Listen)); name != "" {
+		t.Errorf("a draining endpoint let %q in", name)
+	}
+	if _, err := io.WriteString(quick, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(quick, make([]byte, 1)); err != nil {
+		t.Errorf("a draining connection was cut: %v", err)
+	}
+	_ = quick.Close()
+	eventually(t, "down to one", func() bool { return only(t, g).Active == 1 })
+	assertCode(t, g.Apply(t.Context(), route), Pending)
+	_, err := slow.Read(make([]byte, 1))
+	if took := time.Since(started); err == nil || took < 900*time.Millisecond || took > 3*time.Second {
+		t.Errorf("the last connection ended after %v: %v", took, err)
+	}
+	apply(t, g, route) // now it is confirmed
+
+	// Opening again keeps connections that were still draining.
+	route.State, route.Epoch, route.Drain = Open, 3, 0
+	apply(t, g, route)
+	kept := dial(t, route.Listen)
+	greeting(kept)
+	route.State, route.Epoch, route.Drain = Closed, 4, 1
+	assertCode(t, g.Apply(t.Context(), route), Pending)
+	route.State, route.Epoch, route.Drain = Open, 5, 0
+	apply(t, g, route)
+	time.Sleep(1200 * time.Millisecond)
+	if _, err := io.WriteString(kept, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(kept, make([]byte, 1)); err != nil {
+		t.Errorf("a connection was cut after the endpoint was opened again: %v", err)
+	}
+	// Another server cannot have the connections of this one, drain or not.
+	route.Port, route.Epoch = server(t, "two"), 6
+	apply(t, g, route)
+	if n := only(t, g).Active; n != 0 {
+		t.Errorf("%d connections of the earlier server are left", n)
+	}
+}
+
+func TestBrokenServerIsNotTriedByEveryone(t *testing.T) {
+	cfg := config(t)
+	cfg.Probe = time.Hour // only the first check, and those of a broken server
+	g, _ := run(t, cfg)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	route := Route{ID: "a", Name: "app", Listen: freePort(t), State: Open, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Epoch: 1}
+	_ = listener.Close()
+	apply(t, g, route)
+	eventually(t, "checked", func() bool { return only(t, g).CheckedAt != nil })
+	for range breakAfter + 3 {
+		if name := greeting(dial(t, route.Listen)); name != "" {
+			t.Fatalf("reached %q", name)
+		}
+	}
+	s := only(t, g)
+	if !s.Broken || s.Failed > breakAfter || s.Refused == 0 {
+		t.Errorf("%+v", s)
+	}
+	if listener, err = net.Listen("tcp", address); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	eventually(t, "tried again", func() bool { return !only(t, g).Broken })
+}
+
+func TestEndpointHasItsOwnLimit(t *testing.T) {
+	g, _ := run(t, config(t))
+	route := Route{ID: "a", Name: "app", Listen: freePort(t), State: Open, Host: "127.0.0.1", Port: server(t, "one"), Epoch: 1, MaxConnections: 2}
+	apply(t, g, route)
+	for i, want := range []string{"one", "one", ""} {
+		if name := greeting(dial(t, route.Listen)); name != want {
+			t.Errorf("connection %d reached %q", i+1, name)
+		}
+	}
+	route.MaxConnections, route.Epoch = 1, 2
+	apply(t, g, route)
+	if s := only(t, g); s.Active != 2 {
+		t.Errorf("a lower limit cut connections: %+v", s)
+	}
+}
+
+func TestOnlySafePoolersAreUsed(t *testing.T) {
+	cfg := config(t)
+	for version, usable := range map[string]bool{"1.26.2": true, "1.27.0": true, "2.0.0": true, "1.26.1": false, "1.25.9": false, "x": false} {
+		cfg.PgBouncer = filepath.Join(t.TempDir(), "pgbouncer")
+		if err := os.WriteFile(cfg.PgBouncer, []byte("#!/bin/sh\necho 'PgBouncer "+version+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if p := checkPooler(cfg); (p.Problem == "") != usable {
+			t.Errorf("%s: %+v", version, p)
+		}
+	}
+}
+
+func TestPoolSettingsAreChecked(t *testing.T) {
+	good := Pool{Listen: 2001, Mode: TransactionMode, Size: 5, MaxClients: 50, Wait: 10, Database: "shop", User: "look_up", Secret: "1", Password: `a"b`}
+	if err := good.check(Ports{2000, 2010}, 2000); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Pool){
+		"port of the endpoint": func(p *Pool) { p.Listen = 2000 }, "port outside": func(p *Pool) { p.Listen = 3000 },
+		"mode": func(p *Pool) { p.Mode = "statement" }, "size": func(p *Pool) { p.Size = 0 }, "clients": func(p *Pool) { p.MaxClients = 0 },
+		"wait": func(p *Pool) { p.Wait = 0 }, "no password": func(p *Pool) { p.Password = "" },
+		"line in the database": func(p *Pool) { p.Database = "a\nadmin_users = a" }, "space in the user": func(p *Pool) { p.User = "a b" },
+		"the console": func(p *Pool) { p.Database = "pgbouncer" }, "line in the password": func(p *Pool) { p.Password = "a\nb" },
+	} {
+		p := good
+		change(&p)
+		if p.check(Ports{2000, 2010}, 2000) == nil {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+	g, _ := run(t, config(t)) // which has no PgBouncer
+	route := Route{ID: "a", Name: "app", Listen: freePort(t), State: Open, Host: "127.0.0.1", Port: 1, Epoch: 1, Pool: good}
+	route.Pool.Listen = freePort(t)
+	assertCode(t, g.Apply(t.Context(), route), Refused)
+	if strings.Contains(fmt.Sprint(route.Redacted()), good.Password) {
+		t.Error("the password is still in a redacted route")
+	}
+}

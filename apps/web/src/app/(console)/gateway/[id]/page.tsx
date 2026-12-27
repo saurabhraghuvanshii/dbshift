@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AutoRefresh } from "@/components/auto-refresh";
 import { EndpointState } from "@/components/endpoint-state";
 import {
   Cell,
@@ -54,10 +55,13 @@ export default async function EndpointPage({
   const endpoint = result.data;
   const { gateway } = endpoint;
   const live = liveStatus(endpoint.id, gateway);
-  const problem = endpoint.problem || gateway.problem || live?.problem;
+  const { pool, max_connections: limit } = endpoint.settings;
+  const problem =
+    endpoint.problem || gateway.problem || live?.problem || live?.pool?.problem;
   const host = gatewayHost(gateway);
   return (
     <>
+      <AutoRefresh everyMs={3000} />
       <PageHeader title={endpoint.name}>
         {endpoint.state !== "removed" &&
           user.state === "ok" &&
@@ -82,7 +86,17 @@ export default async function EndpointPage({
       <Section title="Route">
         <Facts
           facts={[
+            [
+              "Role",
+              endpoint.role === "reader" ? "Reader, can be behind" : "Writer",
+            ],
             ["Applications connect to", `${host}:${endpoint.port}`],
+            ...(pool
+              ? ([["Pooled applications", `${host}:${pool.listen}`]] as [
+                  string,
+                  string,
+                ][])
+              : []),
             ["Database", endpoint.database],
             ["Leads to", `${endpoint.backend_host}:${endpoint.backend_port}`],
             ["Epoch", endpoint.epoch],
@@ -110,7 +124,16 @@ export default async function EndpointPage({
           <>
             <Facts
               facts={[
-                ["Open now", live.active],
+                [
+                  "Open now",
+                  limit ? `${live.active} of ${limit}` : live.active,
+                ],
+                ...(live.drain_until
+                  ? ([["End at the latest", formatTime(live.drain_until)]] as [
+                      string,
+                      string,
+                    ][])
+                  : []),
                 ["Accepted", live.total],
                 ["Turned away", live.refused],
                 ["Server not reached", live.failed],
@@ -121,12 +144,48 @@ export default async function EndpointPage({
             <p className="text-secondary mt-2 text-xs">
               Counted since the gateway started,{" "}
               {formatTime(gateway.status.started_at)}.
+              {live.broken &&
+                " The server failed several times in a row, so connections are turned away at once until it answers."}
             </p>
           </>
         ) : (
           <Panel>The gateway has not reported any numbers.</Panel>
         )}
       </Section>
+
+      {pool && (
+        <Section title="Pool">
+          <Facts
+            facts={[
+              ["Mode", pool.mode],
+              ...(live?.pool
+                ? ([
+                    ["State", live.pool.paused ? "Paused" : "Running"],
+                    [
+                      "Applications connected",
+                      `${live.pool.clients} of ${pool.max_clients}`,
+                    ],
+                    [
+                      "Waiting for a connection",
+                      live.pool.waiting
+                        ? `${live.pool.waiting}, for up to ${live.pool.longest_wait.toFixed(1)} s`
+                        : 0,
+                    ],
+                    [
+                      "Server connections",
+                      `${live.pool.servers_in_use} in use, ${live.pool.servers_idle} idle, at most ${pool.size} per role`,
+                    ],
+                    ["Transactions", live.pool.transactions],
+                  ] as [string, string | number][])
+                : []),
+            ]}
+          />
+          <p className="text-secondary mt-2 text-xs">
+            The pool decrypts what goes through it. Port {endpoint.port} stays
+            encrypted from the application to the server.
+          </p>
+        </Section>
+      )}
 
       <Section title="Route history">
         <Table

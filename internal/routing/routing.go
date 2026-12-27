@@ -10,11 +10,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/gateway"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 )
 
 const every = 2 * time.Second
+
+// System is who closes a reader that could write.
+var System = auth.Principal{Kind: auth.KindSystem, Label: "gateway"}
 
 // Reconciler sends routes to the gateway. Any number can run at the same time,
 // because the gateway ignores all but the newest epoch.
@@ -61,25 +65,47 @@ func (r *Reconciler) Sync(ctx context.Context) (gateway.Status, error) {
 	if err != nil {
 		return status, err
 	}
-	endpoints, err := r.store.Endpoints(ctx)
-	if err != nil {
-		return status, err
-	}
 	has := map[string]gateway.Route{}
 	for _, e := range status.Endpoints {
 		has[e.Route.ID] = e.Route
+	}
+	// Someone promoted it, so a reader could now write there.
+	promoted, err := r.store.PromotedReaders(ctx)
+	if err != nil {
+		return status, err
+	}
+	for _, e := range promoted {
+		r.log.Warn("closing a reader whose server is no longer a standby", "endpoint", e.ID)
+		err := r.store.SetEndpointState(ctx, System, e.ID, e.Epoch, gateway.Closed, 0, "Its server is no longer a standby")
+		if err != nil && !errors.Is(err, metadata.ErrStaleEpoch) {
+			return status, err
+		}
+	}
+	endpoints, err := r.store.Endpoints(ctx)
+	if err != nil {
+		return status, err
 	}
 	for _, e := range endpoints {
 		want := e.Route()
 		have, known := has[e.ID]
 		problem := ""
 		switch {
-		case known && have == want:
+		case known && have == want && e.AckedAt != nil:
 		case known && have.Epoch > want.Epoch:
 			problem = fmt.Sprintf("The gateway follows epoch %d, which DBShift does not know. Was the metadata database restored from a backup? DBShift will not change this route.", have.Epoch)
-		case known && have.Epoch == want.Epoch:
+		case known && have.Epoch == want.Epoch && have != want:
 			problem = "The gateway follows a different route with the same epoch. Was the metadata database restored from a backup? DBShift will not change this route."
 		default:
+			if want.Pool.Secret != "" && want.State != gateway.Removed {
+				password, err := r.store.PoolPassword(ctx, want.Pool.Secret)
+				if errors.Is(err, metadata.ErrNotFound) {
+					continue // it was changed just now
+				}
+				if err != nil {
+					return status, err
+				}
+				want.Pool.Password = string(password)
+			}
 			applied, err := r.gateway.Apply(ctx, want)
 			var refused *gateway.Error
 			switch {
@@ -87,6 +113,8 @@ func (r *Reconciler) Sync(ctx context.Context) (gateway.Status, error) {
 				status = applied
 			case errors.As(err, &refused) && refused.Code == gateway.Stale:
 				continue // another control plane was faster; look again next time
+			case errors.As(err, &refused) && refused.Code == gateway.Pending:
+				continue // ask again next time
 			case errors.As(err, &refused):
 				problem = refused.Message
 			default:

@@ -2,7 +2,7 @@
 
 Self-hosted database migration, gateway and reliability laboratory.
 
-**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server or single databases to a new server, also across major versions. It watches WAL, replication slots and lag on every registered server. Its gateway gives each database a stable port. DBShift cannot cut over yet.
+**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server or single databases to a new server, also across major versions. It watches WAL, replication slots and lag on every registered server. Its gateway gives each database a stable port, with an optional connection pool. DBShift cannot cut over yet.
 
 ## Run it locally
 
@@ -27,5 +27,6 @@ To have something to connect to, run `make lab-up`. It starts two disposable Pos
 - [Migration runs](docs/runs.md): dry runs, physical and logical runs, approvals, interruptions and live events
 - [WAL, lag and alerts](docs/monitoring.md): what is measured, what the alerts mean, and forgotten slots
 - [Gateway](docs/gateway.md): endpoints, epochs, and what to know before applications use it
+- [Connection pools](docs/pooling.md): PgBouncer in front of the gateway, its modes and limits
 - [The target agent](docs/agent.md): what replaces the target's data, and how to install it
 - [Architecture decisions](docs/adr)

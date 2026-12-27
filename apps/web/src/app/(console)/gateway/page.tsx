@@ -80,11 +80,19 @@ export default async function GatewayPage() {
                 <Link href={`/gateway/${endpoint.id}`} className="underline">
                   {endpoint.name}
                 </Link>
+                <span className="text-secondary mt-1 block text-xs">
+                  {endpoint.role}
+                </span>
               </RowHeader>
               <Cell>
                 <span className="font-mono">
                   {host}:{endpoint.port}
                 </span>
+                {endpoint.settings.pool && (
+                  <span className="mt-1 block text-xs">
+                    Pooled: port {endpoint.settings.pool.listen}
+                  </span>
+                )}
               </Cell>
               <Cell>{endpoint.database}</Cell>
               <Cell>{endpoint.connection_name}</Cell>

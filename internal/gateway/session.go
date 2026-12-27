@@ -24,7 +24,9 @@ type session struct {
 func (g *Gateway) serve(e *endpoint, client *net.TCPConn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	g.mu.Lock()
-	if g.stopped || e.status.Route.State != Open || g.sessions >= g.MaxSessions {
+	limit := e.status.Route.MaxConnections
+	if g.stopped || e.status.Route.State != Open || g.sessions >= g.MaxSessions ||
+		limit > 0 && len(e.sessions) >= limit || e.failures >= breakAfter {
 		e.status.Refused++
 		g.mu.Unlock()
 		cancel()

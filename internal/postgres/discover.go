@@ -63,10 +63,12 @@ type Finding struct {
 
 // Discovery is what a server reported about itself.
 type Discovery struct {
-	SystemIdentifier    string     `json:"system_identifier"`
-	Version             string     `json:"version"`
-	VersionNumber       int        `json:"version_number"`
-	InRecovery          bool       `json:"in_recovery"`
+	SystemIdentifier string `json:"system_identifier"`
+	Version          string `json:"version"`
+	VersionNumber    int    `json:"version_number"`
+	InRecovery       bool   `json:"in_recovery"`
+	// Timeline changes when a server is promoted. It is 0 for a standby.
+	Timeline            int        `json:"timeline"`
 	TLS                 bool       `json:"tls"`
 	WALLevel            string     `json:"wal_level"`
 	MaxWALSenders       int        `json:"max_wal_senders"`
@@ -178,13 +180,15 @@ func read(ctx context.Context, tx pgx.Tx) (*Discovery, error) {
 		       current_setting('server_version'),
 		       current_setting('server_version_num')::int,
 		       pg_is_in_recovery(),
+		       CASE WHEN pg_is_in_recovery() THEN 0
+		            ELSE ('x' || left(pg_walfile_name(pg_current_wal_lsn()), 8))::bit(32)::int END,
 		       current_setting('wal_level'),
 		       current_setting('max_wal_senders')::int,
 		       current_setting('max_replication_slots')::int,
 		       r.rolsuper, r.rolreplication,
 		       current_setting('rds.extensions', true) IS NOT NULL
 		FROM pg_roles r WHERE r.rolname = current_user`).Scan(
-		&d.SystemIdentifier, &d.Version, &d.VersionNumber, &d.InRecovery, &d.WALLevel,
+		&d.SystemIdentifier, &d.Version, &d.VersionNumber, &d.InRecovery, &d.Timeline, &d.WALLevel,
 		&d.MaxWALSenders, &d.MaxReplicationSlots, &d.RoleSuperuser, &d.RoleReplication, &managed)
 	if err != nil {
 		return nil, err

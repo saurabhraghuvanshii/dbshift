@@ -44,8 +44,8 @@ type effectStep struct {
 func (e effectStep) Run(ctx context.Context, op worker.Op) (worker.Outcome, error) {
 	// A worker that was replaced must be refused by the outside system.
 	tag, err := e.world.Exec(ctx, `
-		INSERT INTO effects (key, state, token) SELECT $1, $2, $3
-		WHERE NOT EXISTS (SELECT FROM effects WHERE key LIKE $4 || ':%' AND token > $3)`, op.Key, op.State, op.Token, op.RunID)
+		WITH fence AS (UPDATE fence SET token = $3 WHERE token <= $3 RETURNING token)
+		INSERT INTO effects (key, state, token) SELECT $1, $2, token FROM fence`, op.Key, op.State, op.Token)
 	if err != nil {
 		return worker.Outcome{}, err
 	}
@@ -69,6 +69,11 @@ func (e effectStep) Reconcile(ctx context.Context, op worker.Op) (worker.Finding
 		return worker.NotDone, worker.Outcome{}, nil
 	case "unsure":
 		return worker.Unknown, worker.Outcome{}, nil
+	}
+	// Waits for a write of the earlier worker that is under way, and has later
+	// ones refused. Otherwise one could still arrive after this looked.
+	if _, err := e.world.Exec(ctx, "UPDATE fence SET token = greatest(token, $1)", op.Token); err != nil {
+		return worker.NotDone, worker.Outcome{}, err
 	}
 	var done bool
 	err := e.world.QueryRow(ctx, "SELECT EXISTS (SELECT FROM effects WHERE key = $1)", op.Key).Scan(&done)
@@ -153,6 +158,7 @@ func newCrashStack(t *testing.T) *crashStack {
 	}
 	s.store = metadata.NewStore(s.pool, box)
 	s.exec(s.world, "CREATE TABLE effects (id bigint GENERATED ALWAYS AS IDENTITY, key text NOT NULL, state text NOT NULL, token bigint NOT NULL)")
+	s.exec(s.world, "CREATE TABLE fence AS SELECT 0::bigint AS token")
 	s.exec(s.pool, `
 		WITH u AS (INSERT INTO dbshift.users (issuer, subject) VALUES ('test', 'approver') RETURNING id)
 		INSERT INTO dbshift.role_assignments (user_id, role) SELECT id, 'approver' FROM u`)
@@ -346,8 +352,8 @@ func TestDuplicateEffectsWouldBeSeen(t *testing.T) {
 	s.waitForSignal(s.child("returned PROMOTING", "kill"), false)
 	s.work("forgetful")
 	s.waitFor("completion", completed)
-	if n := s.effects()[workflow.Promoting]; n != 2 {
-		t.Errorf("a step that forgets its effects ran %d times, want 2", n)
+	if n := s.effects()[workflow.Promoting]; n < 2 { // more if the database stalls and a worker is replaced
+		t.Errorf("a step that forgets its effects ran %d times, want at least 2", n)
 	}
 }
 

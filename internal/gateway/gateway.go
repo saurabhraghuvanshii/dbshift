@@ -33,6 +33,15 @@ type Config struct {
 	// that leave this machine for their server are never allowed without.
 	RequireTLS bool
 
+	// Name is what applications call the gateway. Pools connect to it by this
+	// name, which the server's certificate includes.
+	Name string
+	// PgBouncer is the program for pools. Empty means there are none.
+	PgBouncer string
+	// PoolCert and PoolKey are files with the certificate that pools show to
+	// applications.
+	PoolCert, PoolKey string
+
 	// The rest has defaults and is set only by tests.
 	Probe       time.Duration // between two checks of a server
 	MaxSessions int
@@ -42,13 +51,19 @@ type endpoint struct {
 	status   EndpointStatus
 	listener net.Listener
 	sessions map[*session]struct{}
+	failures int   // to reach the server, in a row
+	pool     *pool // nil if there is none
 }
+
+// breakAfter is how many failures in a row stop further attempts.
+const breakAfter = 5
 
 // Gateway proxies connections according to its routes.
 type Gateway struct {
 	Config
 	started time.Time
 	lock    *os.File
+	pooler  Pooler
 
 	// applying is held while a route is applied, so that they take turns. mu
 	// guards the rest, and is held only briefly.
@@ -68,9 +83,9 @@ func New(cfg Config) (*Gateway, error) {
 		cfg.Probe = 10 * time.Second
 	}
 	if cfg.MaxSessions == 0 {
-		cfg.MaxSessions = 5000
+		cfg.MaxSessions = MaxSessions
 	}
-	g := &Gateway{Config: cfg, started: time.Now(), endpoints: map[string]*endpoint{}}
+	g := &Gateway{Config: cfg, started: time.Now(), endpoints: map[string]*endpoint{}, pooler: checkPooler(cfg)}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -88,7 +103,11 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("read routes: %w", err)
 	}
 	for _, route := range routes {
-		g.endpoints[route.ID] = &endpoint{status: EndpointStatus{Route: route}, sessions: map[*session]struct{}{}}
+		e := &endpoint{status: EndpointStatus{Route: route}, sessions: map[*session]struct{}{}}
+		if route.Pool.Listen != 0 && route.State != Removed {
+			e.pool = g.newPool(route)
+		}
+		g.endpoints[route.ID] = e
 	}
 	g.listenAll()
 	return g, nil
@@ -113,11 +132,16 @@ func (g *Gateway) read() ([]Route, error) {
 		if err := route.check(Ports{1, 65535}); err != nil {
 			return nil, err
 		}
-		if seen[route.ID] || route.State != Removed && used[route.Listen] {
-			return nil, errors.New("two routes for one endpoint or port")
+		if seen[route.ID] {
+			return nil, errors.New("two routes for one endpoint")
 		}
 		seen[route.ID] = true
-		used[route.Listen] = used[route.Listen] || route.State != Removed
+		for _, port := range []int{route.Listen, route.Pool.Listen} {
+			if route.uses(port) && used[port] {
+				return nil, errors.New("two uses of one port")
+			}
+			used[port] = used[port] || route.uses(port)
+		}
 	}
 	return routes, nil
 }
@@ -148,11 +172,17 @@ func (g *Gateway) save(routes []Route) error {
 }
 
 // Apply makes a route the current one of its endpoint. When it returns
-// without an error, the route is on disk, and no connection made for an
-// earlier one is left. Applying the same route again is harmless.
+// without an error, the route is on disk, no connection made for an earlier
+// one is left, and an open endpoint's pool works. A Pending error means that
+// this takes longer. Applying the same route again is harmless.
 func (g *Gateway) Apply(ctx context.Context, route Route) error {
 	if err := route.check(g.Ports); err != nil {
 		return &Error{Code: Refused, Message: "The gateway refuses this route: " + err.Error() + "."}
+	}
+	if route.Pool.Listen != 0 && route.State == Open {
+		if problem := g.poolProblem(route); problem != "" {
+			return &Error{Code: Refused, Message: problem}
+		}
 	}
 	g.applying.Lock()
 	defer g.applying.Unlock()
@@ -167,7 +197,7 @@ func (g *Gateway) Apply(ctx context.Context, route Route) error {
 			continue
 		}
 		routes = append(routes, other.status.Route)
-		if route.State != Removed && other.status.Route.State != Removed && other.status.Route.Listen == route.Listen {
+		if route.State != Removed && (other.status.Route.uses(route.Listen) || other.status.Route.uses(route.Pool.Listen)) {
 			portUser = other.status.Route.Name
 		}
 	}
@@ -183,7 +213,7 @@ func (g *Gateway) Apply(ctx context.Context, route Route) error {
 		if route != current.status.Route {
 			return &Error{Code: Conflict, Message: fmt.Sprintf("The gateway has a different route with the same epoch %d.", route.Epoch)}
 		}
-		return g.endStale(ctx, current)
+		return g.settle(ctx, current)
 	case portUser != "":
 		return &Error{Code: Refused, Message: "Endpoint " + portUser + " already uses this port."}
 	}
@@ -208,6 +238,17 @@ func (g *Gateway) Apply(ctx context.Context, route Route) error {
 		return fmt.Errorf("save routes: %w", err)
 	}
 
+	// Pause first: otherwise the pool would ask for new connections, be turned
+	// away, and pass that on to applications that could have waited.
+	if current != nil && current.pool != nil && route.State == Closed {
+		current.pool.follow(route, false)
+		short, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if problem := current.pool.settled(short, route.Epoch); problem != "" {
+			g.Log.Warn("the pool is not paused before closing", "endpoint", route.ID, "problem", problem)
+		}
+		cancel()
+	}
+
 	g.mu.Lock()
 	if current == nil {
 		current = &endpoint{sessions: map[*session]struct{}{}}
@@ -217,6 +258,20 @@ func (g *Gateway) Apply(ctx context.Context, route Route) error {
 	current.status.Route, current.listener = route, listener
 	if before == nil || !route.sameBackend(old) || route.State != old.State {
 		current.status.Reachable, current.status.CheckedAt, current.status.Problem = nil, nil, ""
+		current.failures = 0
+	}
+	current.status.DrainUntil = nil
+	if route.Drain > 0 {
+		until := time.Now().Add(time.Duration(route.Drain) * time.Second)
+		current.status.DrainUntil = &until
+		time.AfterFunc(time.Until(until), func() { g.endStale(current) })
+	}
+	wanted := route.Pool.Listen != 0 && route.State != Removed
+	switch {
+	case current.pool != nil:
+		current.pool.follow(route, !wanted)
+	case wanted:
+		current.pool = g.newPool(route)
 	}
 	if listener != nil && listener != before {
 		g.accept(current, listener)
@@ -226,28 +281,52 @@ func (g *Gateway) Apply(ctx context.Context, route Route) error {
 		_ = before.Close()
 	}
 	g.Log.Info("route applied", "endpoint", route.ID, "name", route.Name, "epoch", route.Epoch, "state", route.State,
-		"listen", route.Listen, "backend", net.JoinHostPort(route.Host, strconv.Itoa(route.Port)))
-	return g.endStale(ctx, current)
+		"listen", route.Listen, "pool", route.Pool.Listen, "drain", route.Drain, "backend", net.JoinHostPort(route.Host, strconv.Itoa(route.Port)))
+	return g.settle(ctx, current)
 }
 
-// endStale ends the sessions that the current route does not allow, and waits
-// until they are gone.
-func (g *Gateway) endStale(ctx context.Context, e *endpoint) error {
+// endStale ends the sessions that the current route does not allow, unless
+// they may go on for a while. It returns those that are left.
+func (g *Gateway) endStale(e *endpoint) (left []*session) {
 	g.mu.Lock()
-	var ending []*session
+	defer g.mu.Unlock()
+	until := e.status.DrainUntil
 	for s := range e.sessions {
-		if e.status.Route.State != Open || !s.route.sameBackend(e.status.Route) {
-			ending = append(ending, s)
+		same := s.route.sameBackend(e.status.Route)
+		if same && e.status.Route.State == Open {
+			continue
+		}
+		left = append(left, s)
+		if !same || until == nil || !time.Now().Before(*until) {
 			s.end()
 		}
 	}
+	return left
+}
+
+// settle waits until the current route applies in full.
+func (g *Gateway) settle(ctx context.Context, e *endpoint) error {
+	left := g.endStale(e)
+	g.mu.Lock()
+	route, until, p := e.status.Route, e.status.DrainUntil, e.pool
 	g.mu.Unlock()
-	for _, s := range ending {
+	if len(left) > 0 && until != nil && time.Now().Before(*until) {
+		return &Error{Code: Pending, Message: fmt.Sprintf("%d connections may still finish.", len(left))}
+	}
+	for _, s := range left {
 		select {
 		case <-s.done:
 		case <-ctx.Done():
-			return errors.New("connections of the earlier route have not ended yet")
+			return &Error{Code: Pending, Message: "Connections of the earlier route have not ended yet."}
 		}
+	}
+	// Whether writes have stopped does not depend on the pool, so a closed
+	// endpoint does not wait for it.
+	if p == nil || route.State == Closed {
+		return nil
+	}
+	if problem := p.settled(ctx, route.Epoch); problem != "" {
+		return &Error{Code: Pending, Message: problem}
 	}
 	return nil
 }
@@ -321,6 +400,9 @@ func (g *Gateway) Run(ctx context.Context) {
 	g.mu.Lock()
 	g.stopped = true
 	for _, e := range g.endpoints {
+		if e.pool != nil {
+			e.pool.follow(e.status.Route, true)
+		}
 		if e.listener != nil {
 			_ = e.listener.Close()
 		}
@@ -341,7 +423,7 @@ func (g *Gateway) probe(ctx context.Context, all bool) {
 	var due []*endpoint
 	var routes []Route
 	for _, e := range g.endpoints {
-		if e.status.Route.State == Open && e.listener != nil && (all || e.status.CheckedAt == nil) {
+		if e.status.Route.State == Open && e.listener != nil && (all || e.status.CheckedAt == nil || e.failures >= breakAfter) {
 			due, routes = append(due, e), append(routes, e.status.Route)
 		}
 	}
@@ -391,6 +473,9 @@ func (g *Gateway) checked(e *endpoint, route Route, err error) {
 	default:
 		problem = "The server cannot be reached."
 	}
+	if e.failures++; ok {
+		e.failures = 0
+	}
 	if was := e.status.Reachable; was == nil && !ok || was != nil && *was != ok {
 		g.Log.Warn("server behind a route changed", "endpoint", route.ID, "reachable", ok, "error", err)
 	}
@@ -401,9 +486,16 @@ func (g *Gateway) checked(e *endpoint, route Route, err error) {
 func (g *Gateway) Status() Status {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	status := Status{StartedAt: g.started, ListenHost: g.ListenHost, Endpoints: []EndpointStatus{}}
+	status := Status{StartedAt: g.started, ListenHost: g.ListenHost, Pooler: g.pooler, Endpoints: []EndpointStatus{}}
 	for _, e := range g.endpoints {
 		now := e.status
+		now.Route, now.Broken = now.Route.Redacted(), e.failures >= breakAfter
+		if e.pool != nil && now.Route.Pool.Listen != 0 {
+			now.Pool = e.pool.current()
+		}
+		if len(e.sessions) == 0 {
+			now.DrainUntil = nil
+		}
 		now.Listening, now.Active = e.listener != nil, int64(len(e.sessions))
 		for s := range e.sessions {
 			now.BytesIn += s.in.Load()
@@ -429,6 +521,8 @@ func (g *Gateway) Ready() string {
 			return "endpoint " + e.Route.Name + " cannot listen on its port"
 		case e.Route.State == Open && e.Reachable != nil && !*e.Reachable:
 			return "the server behind endpoint " + e.Route.Name + " cannot be reached"
+		case e.Pool != nil && e.Pool.Problem != "":
+			return "the pool of endpoint " + e.Route.Name + " does not work"
 		}
 	}
 	if routes == 0 {

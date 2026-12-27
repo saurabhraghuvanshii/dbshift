@@ -385,6 +385,34 @@ export type ServerDetail = ServerStatus & {
 
 export type RouteState = "open" | "closed" | "removed";
 
+export type PoolStatus = {
+  epoch: number;
+  paused: boolean;
+  problem: string;
+  clients: number;
+  waiting: number;
+  /** In seconds. */
+  longest_wait: number;
+  servers_in_use: number;
+  servers_idle: number;
+  transactions: number;
+};
+
+export type PoolSettings = {
+  listen: number;
+  mode: "session" | "transaction";
+  size: number;
+  max_clients: number;
+  wait: number;
+  user: string;
+};
+
+export type RouteSettings = {
+  drain_seconds: number;
+  max_connections: number;
+  pool?: PoolSettings;
+};
+
 /** What the gateway says about one of its endpoints. */
 export type EndpointStatus = {
   route: {
@@ -397,6 +425,11 @@ export type EndpointStatus = {
     epoch: number;
   };
   listening: boolean;
+  /** Set while connections are turned away because the server kept failing. */
+  broken: boolean;
+  /** When the remaining connections of a closed endpoint end. */
+  drain_until: string | null;
+  pool: PoolStatus | null;
   /** Null until the gateway has tried the server. */
   reachable: boolean | null;
   checked_at: string | null;
@@ -416,6 +449,7 @@ export type GatewayView = {
   status: {
     started_at: string;
     listen_host: string;
+    pooler: { version: string; problem: string };
     endpoints: EndpointStatus[];
   } | null;
   ports: string;
@@ -426,6 +460,8 @@ export type GatewayView = {
 export type Endpoint = {
   id: string;
   name: string;
+  /** A reader leads to a standby, which can be behind. */
+  role: "writer" | "reader";
   port: number;
   connection_id: string;
   connection_name: string;
@@ -436,6 +472,7 @@ export type Endpoint = {
   state: RouteState;
   backend_host: string;
   backend_port: number;
+  settings: RouteSettings;
   changed_at: string;
   /** Null until the gateway has confirmed the current route. */
   acked_at: string | null;

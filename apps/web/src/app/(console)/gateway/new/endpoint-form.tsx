@@ -37,6 +37,8 @@ export function EndpointForm({
         setError("");
         const sent = await send<Endpoint>("POST", "/v1/endpoints", {
           name: form.get("name"),
+          // A primary can only have a writer, and a standby only a reader.
+          role: source?.discovery.in_recovery ? "reader" : "writer",
           port: Number(form.get("port")),
           connection_id: sourceId,
           database: form.get("database"),
@@ -79,6 +81,11 @@ export function EndpointForm({
           </select>
         </Field>
       </div>
+      <p className="text-secondary text-sm">
+        {source?.discovery.in_recovery
+          ? "This server is a standby, so this will be a reader. It can be behind: an application may not see what it has just written. It must choose this port itself, and nothing sends it here."
+          : "This server is a primary, so this will be a writer. It always shows what was written last."}
+      </p>
       <Field label="Port" hint="Applications connect to this port.">
         <select name="port" className={inputStyle}>
           {ports.map((port) => (

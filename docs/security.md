@@ -68,8 +68,10 @@ DBShift signs in to every registered server about every 15 seconds and reads its
 ## The gateway
 
 - PostgreSQL sees the gateway's address instead of the application's. Review `pg_hba.conf` before you put a server behind it, above all rules that trust local connections. See [Gateway](gateway.md#what-you-must-know-first).
-- TLS stays between application and PostgreSQL. The gateway holds no certificates or database passwords and cannot read traffic.
+- TLS stays between application and PostgreSQL. Without pools, the gateway holds no certificates or database passwords and cannot read traffic.
 - Whoever has `DBSHIFT_GATEWAY_TOKEN` can change routes, but only to addresses on the gateway's own allowlist.
+- A [pool](pooling.md) decrypts what goes through it, on the gateway's machine. The gateway's state directory then holds the password of a role that can read the password hashes of ordinary roles. Protect that machine like a database server.
+- Superusers and replication roles cannot use a pool.
 - The gateway does not limit who may connect. PostgreSQL does. Restrict its ports with a firewall.
 
 ## The target agent

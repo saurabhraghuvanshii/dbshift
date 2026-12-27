@@ -68,6 +68,17 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if cfg.Policy, err = destination.Parse(os.Getenv("DBSHIFT_ALLOWED_DESTINATIONS")); err != nil {
 		return fmt.Errorf("DBSHIFT_ALLOWED_DESTINATIONS: %w", err)
 	}
+	cfg.Name = os.Getenv("DBSHIFT_GATEWAY_HOST")
+	cfg.PgBouncer = os.Getenv("DBSHIFT_PGBOUNCER")
+	cfg.PoolCert, cfg.PoolKey = os.Getenv("DBSHIFT_POOL_CERT_FILE"), os.Getenv("DBSHIFT_POOL_KEY_FILE")
+	if (cfg.PoolCert == "") != (cfg.PoolKey == "") {
+		return errors.New("DBSHIFT_POOL_CERT_FILE and DBSHIFT_POOL_KEY_FILE belong together")
+	}
+	for _, name := range []string{"DBSHIFT_PGBOUNCER", "DBSHIFT_POOL_CERT_FILE", "DBSHIFT_POOL_KEY_FILE"} {
+		if path := os.Getenv(name); path != "" && !filepath.IsAbs(path) {
+			return errors.New(name + " must be an absolute path")
+		}
+	}
 	g, err := gateway.New(cfg)
 	if err != nil {
 		return err

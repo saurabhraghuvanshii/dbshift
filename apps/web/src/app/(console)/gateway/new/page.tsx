@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { NotLoaded, PageHeader, Panel } from "@/components/ui";
 import { currentUser, load } from "@/lib/api";
+import { freePorts } from "@/lib/gateway";
 import type { Connection, Endpoint, GatewayView } from "@/lib/types";
 import { EndpointForm } from "./endpoint-form";
 
@@ -38,14 +39,9 @@ export default async function NewEndpointPage() {
     );
   }
   const { gateway } = endpoints.data;
-  const [low = 0, high = 0] = gateway.ports.split("-").map(Number);
-  const used = new Set(endpoints.data.endpoints.map(({ port }) => port));
-  const ports = Array.from(
-    { length: gateway.configured ? high - low + 1 : 0 },
-    (_, i) => low + i,
-  ).filter((port) => !used.has(port));
+  const ports = freePorts(gateway.ports, endpoints.data.endpoints);
   const sources = connections.data.connections.filter(
-    ({ purpose, discovery }) => purpose === "source" && !discovery.in_recovery,
+    ({ purpose }) => purpose === "source",
   );
   return (
     <>

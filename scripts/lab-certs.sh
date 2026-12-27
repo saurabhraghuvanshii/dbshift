@@ -29,6 +29,9 @@ if ! valid "$tls/server.crt" || ! openssl x509 -noout -ext subjectAltName -in "$
   issue "$tls" "$tls/server" "DBShift lab database" 'subjectAltName=IP:127.0.0.1,DNS:lab-source,DNS:lab-15,DNS:lab-16,DNS:lab-17,DNS:lab-19\n'
 fi
 
+# What a pool shows to applications that connect to the gateway.
+valid "$tls/pool.crt" || issue "$tls" "$tls/pool" "DBShift lab pool" 'subjectAltName=IP:127.0.0.1\n'
+
 ca "$agent" "DBShift lab agent CA"
 if ! valid "$agent/agent/agent.crt"; then
   # Without clientAuth, an agent cannot command another agent.

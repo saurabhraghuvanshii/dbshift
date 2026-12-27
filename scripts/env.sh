@@ -18,4 +18,10 @@ DBSHIFT_OIDC_CLIENT_ID="${DBSHIFT_OIDC_CLIENT_ID:-dbshift}"
 DBSHIFT_AGENT_CA_FILE="${DBSHIFT_AGENT_CA_FILE:-$PWD/.local/lab-agent/ca.crt}"
 DBSHIFT_AGENT_CLIENT_CERT_FILE="${DBSHIFT_AGENT_CLIENT_CERT_FILE:-$PWD/.local/lab-agent/control-plane/client.crt}"
 DBSHIFT_AGENT_CLIENT_KEY_FILE="${DBSHIFT_AGENT_CLIENT_KEY_FILE:-$PWD/.local/lab-agent/control-plane/client.key}"
+# Pools, if there is a PgBouncer. Applications see the lab's certificate.
+[[ ! -x .local/pgbouncer/pgbouncer ]] || DBSHIFT_PGBOUNCER="${DBSHIFT_PGBOUNCER:-$PWD/.local/pgbouncer/pgbouncer}"
+if [[ -z "${DBSHIFT_POOL_CERT_FILE:-}" && -f .local/lab-tls/pool.crt ]]; then
+  DBSHIFT_POOL_CERT_FILE="$PWD/.local/lab-tls/pool.crt"
+  DBSHIFT_POOL_KEY_FILE="$PWD/.local/lab-tls/pool.key"
+fi
 set +a

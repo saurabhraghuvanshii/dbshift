@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v psql >/dev/null || { echo "The integration tests need psql" >&2; exit 1; }
 [[ $# -le 1 ]] || { echo "Usage: test-integration.sh [test name pattern]" >&2; exit 1; }
+scripts/pgbouncer.sh # once, before the parts start
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 go test -race -c -tags integration -o "$work/tests" ./tests/integration
@@ -25,9 +26,11 @@ parts=(
   '^(TestLive.*|TestKilledWorkerResumesWithoutASecondCopy|TestTargetCrash.*|TestAbort.*)$'
   '^(TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
   '^TestGateway.*$'
+  '^TestPool.*$'
+  '^TestReader.*$'
 )
-named='^(TestGateway.*|TestKilledWorker.*|TestLogical.*|TestSchemaChangeStopsTheRun|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated|TestLive.*|TestTargetCrash.*|TestAbort.*|TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
-older=(3 5 7) # parts that need the other PostgreSQL versions
+named='^(TestGateway.*|TestPool.*|TestReader.*|TestKilledWorker.*|TestLogical.*|TestSchemaChangeStopsTheRun|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated|TestLive.*|TestTargetCrash.*|TestAbort.*|TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
+older=(3 5 9) # parts that need the other PostgreSQL versions
 pids=()
 for i in "${!parts[@]}" ${#parts[@]}; do
   choice=(-test.skip "$named")

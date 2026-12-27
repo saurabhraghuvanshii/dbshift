@@ -7,17 +7,22 @@ const password = setting("DBSHIFT_LAB_POSTGRES_PASSWORD");
 const port = setting("DBSHIFT_GATEWAY_PORTS").split("-")[0];
 
 /** Asks the database behind the endpoint, as an application would. */
-function query(): string {
+function query(
+  user = "dbshift",
+  secret = password,
+  to = port,
+  sql = "SELECT 42",
+): string {
   return execFileSync(
     "psql",
     [
       "--no-psqlrc",
       "-tA",
-      "--command=SELECT 42",
-      `host=127.0.0.1 port=${port} user=dbshift dbname=postgres sslmode=verify-full sslrootcert=${setting("DBSHIFT_LAB_TLS_DIR")}/ca.crt`,
+      `--command=${sql}`,
+      `host=127.0.0.1 port=${to} user=${user} dbname=postgres sslmode=verify-full sslrootcert=${setting("DBSHIFT_LAB_TLS_DIR")}/ca.crt`,
     ],
     {
-      env: { ...process.env, PGPASSWORD: password },
+      env: { ...process.env, PGPASSWORD: secret },
       encoding: "utf8",
       stdio: "pipe",
     },
@@ -31,6 +36,7 @@ async function confirm(page: Page, reason: string, button: string) {
 }
 
 test("an endpoint is added, closed, opened and removed", async ({ page }) => {
+  test.setTimeout(90_000); // many steps, and the page needs moments to follow
   await signIn(page, "admin");
   await page.goto(`${running}/gateway/new`);
   await expect(page.getByText("An endpoint leads to a source")).toBeVisible();
@@ -82,6 +88,50 @@ test("an endpoint is added, closed, opened and removed", async ({ page }) => {
   await expect(page.getByRole("row", { name: /Shop/ })).toContainText(
     `127.0.0.1:${port}`,
   );
+  // A pool, set up the way the documentation says.
+  const [sourceHost, atPort] = setting("DBSHIFT_TEST_SOURCE").split(":");
+  const admin = (...args: string[]) =>
+    execFileSync(
+      "psql",
+      [
+        "--no-psqlrc",
+        "--quiet",
+        ...args,
+        `host=${sourceHost} port=${atPort} user=postgres dbname=postgres sslmode=require`,
+      ],
+      { env: { ...process.env, PGPASSWORD: password }, stdio: "pipe" },
+    );
+  admin("--file=../../deploy/pgbouncer/setup.sql");
+  admin("--command=ALTER ROLE dbshift_pool PASSWORD 'lookup'");
+  admin("--command=CREATE ROLE shop LOGIN PASSWORD 'shop'");
+  await page.getByRole("link", { name: "Shop" }).click();
+  await page.getByRole("link", { name: "Limits and pool" }).click();
+  await page.getByLabel("Offer a pool").check();
+  await page.getByLabel("Its password").fill("wrong");
+  await page.getByLabel("Reason").fill("Too many connections");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("alert").first()).toContainText(
+    "rejected the username or password",
+  );
+  await page.getByLabel("Its password").fill("lookup");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(
+    page.getByText("Pooled applications", { exact: true }),
+  ).toBeVisible();
+  const pooled = String(Number(port) + 1);
+  expect(query("shop", "shop", pooled)).toBe("42");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "stay connected and wait",
+  );
+  await confirm(page, "Maintenance with a pool", "Close endpoint");
+  await expect(state).toContainText("Closed");
+  await expect(page.getByText("Paused")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await confirm(page, "Done again", "Open endpoint");
+  await expect(state).toContainText("Open", { timeout: 15_000 });
+  expect(query("shop", "shop", pooled)).toBe("42");
+
   await page.goto(`${running}/`);
   await expect(page.getByRole("row", { name: /Gateway/ })).toContainText("OK");
 
@@ -96,4 +146,9 @@ test("an endpoint is added, closed, opened and removed", async ({ page }) => {
     data: { reason: "Clean up" },
   });
   expect(deleted.status()).toBe(204);
+  admin(
+    "--command=DROP SCHEMA dbshift_pool CASCADE",
+    "--command=DROP ROLE dbshift_pool",
+    "--command=DROP ROLE shop",
+  );
 });

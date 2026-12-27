@@ -37,6 +37,7 @@ done <.env.example
 
 pnpm install --frozen-lockfile
 pnpm --filter @dbshift/e2e exec playwright install --only-shell chromium
+scripts/pgbouncer.sh
 make --no-print-directory build-go db-up migrate
 echo "Ready. Start everything with: make dev"
 echo "Sign in as admin@lab.invalid with DBSHIFT_LAB_USER_PASSWORD from .env"

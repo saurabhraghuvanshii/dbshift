@@ -38,7 +38,11 @@ DBSHIFT_GATEWAY_PORTS="$((16432 + offset))-$((16441 + offset))"
 DBSHIFT_GATEWAY_HOST=127.0.0.1
 DBSHIFT_GATEWAY_TOKEN=$(openssl rand -hex 24)
 DBSHIFT_GATEWAY_STATE_DIR="$work/gateway"
+DBSHIFT_PGBOUNCER="$PWD/.local/pgbouncer/pgbouncer"
+DBSHIFT_POOL_CERT_FILE="$DBSHIFT_LAB_TLS_DIR/pool.crt"
+DBSHIFT_POOL_KEY_FILE="$DBSHIFT_LAB_TLS_DIR/pool.key"
 
+[[ -x "$DBSHIFT_PGBOUNCER" ]] || scripts/pgbouncer.sh
 scripts/lab-certs.sh "$DBSHIFT_LAB_TLS_DIR" "$DBSHIFT_LAB_AGENT_TLS_DIR"
 CGO_ENABLED=0 go build -trimpath -o "$DBSHIFT_BIN_DIR/" ./cmd/dbshift-agent
 compose up --detach --wait --quiet-pull

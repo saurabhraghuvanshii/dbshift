@@ -49,6 +49,10 @@
 
 Settings that contain `LAB` are used only by the Compose lab. The [agent](agent.md#settings) and the [gateway](gateway.md#settings) have more settings.
 
+## PgBouncer
+
+`scripts/pgbouncer.sh` builds the version pinned in `deploy/pgbouncer/Dockerfile` into `.local/pgbouncer`, as one file that runs on any Linux. `make bootstrap` and the tests call it. To update, change the version and the checksum there, and run it again.
+
 ## Lab
 
 The lab identity provider has four made-up people who share `DBSHIFT_LAB_USER_PASSWORD`: `admin@`, `operator@`, `approver@` and `viewer@lab.invalid`. Only the admin starts with access. The names are labels; an admin still has to assign each role.
@@ -89,7 +93,7 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 16432 to 16441, 18080 and 18081. The integration tests run in eight parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 16432 to 16441, 18080 and 18081. The integration tests run in ten parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
 
 ## Troubleshooting
 

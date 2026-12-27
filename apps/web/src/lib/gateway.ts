@@ -25,11 +25,25 @@ export function endpointState(
     return { state: "attention", text: "Waiting for the gateway" };
   if (!live.listening) return { state: "down", text: "Port not available" };
   if (live.route.state === "closed")
-    return { state: "attention", text: "Closed" };
+    return live.active > 0
+      ? { state: "attention", text: `Closing, ${live.active} left` }
+      : { state: "attention", text: "Closed" };
   if (live.reachable === null) return { state: "unknown", text: "Checking" };
-  return live.reachable
-    ? { state: "ok", text: "Open" }
-    : { state: "down", text: "Server not reachable" };
+  if (!live.reachable) return { state: "down", text: "Server not reachable" };
+  if (live.pool?.problem)
+    return { state: "attention", text: "Open, but the pool does not work" };
+  return { state: "ok", text: "Open" };
+}
+
+/** Ports of the gateway's range that nothing uses, in order. */
+export function freePorts(range: string, endpoints: Endpoint[]): number[] {
+  const [low = 0, high = -1] = range.split("-").map(Number);
+  const used = new Set(
+    endpoints.flatMap(({ port, settings }) => [port, settings.pool?.listen]),
+  );
+  return Array.from({ length: high - low + 1 }, (_, i) => low + i).filter(
+    (port) => !used.has(port),
+  );
 }
 
 /** Endpoints the gateway serves although DBShift has no record of them. */
