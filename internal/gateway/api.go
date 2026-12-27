@@ -24,6 +24,9 @@ func (g *Gateway) Handler(token string) http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusOK, g.Status())
 	})
+	mux.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusOK, g.Sessions())
+	})
 	mux.HandleFunc("PUT /v1/routes", func(w http.ResponseWriter, r *http.Request) {
 		var route Route
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -73,34 +76,41 @@ type Client struct {
 }
 
 // Status asks the gateway what it is doing.
-func (c *Client) Status(ctx context.Context) (Status, error) {
-	return c.call(ctx, http.MethodGet, "/v1/status", nil)
+func (c *Client) Status(ctx context.Context) (status Status, err error) {
+	err = c.call(ctx, http.MethodGet, "/v1/status", nil, &status)
+	return status, err
+}
+
+// Sessions asks the gateway who uses it.
+func (c *Client) Sessions(ctx context.Context) (sessions Sessions, err error) {
+	err = c.call(ctx, http.MethodGet, "/v1/sessions", nil, &sessions)
+	return sessions, err
 }
 
 // Apply sends a route. An answer without an error is the acknowledgement that
 // the route is in force and nothing uses an earlier one.
-func (c *Client) Apply(ctx context.Context, route Route) (Status, error) {
-	return c.call(ctx, http.MethodPut, "/v1/routes", route)
+func (c *Client) Apply(ctx context.Context, route Route) (status Status, err error) {
+	err = c.call(ctx, http.MethodPut, "/v1/routes", route, &status)
+	return status, err
 }
 
-func (c *Client) call(ctx context.Context, method, path string, body any) (Status, error) {
-	var status Status
+func (c *Client) call(ctx context.Context, method, path string, body, into any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return status, err
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, c.URL.JoinPath(path).String(), bytes.NewReader(raw))
 	if err != nil {
-		return status, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	// The token must not follow a redirect.
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return status, &Error{Message: "The gateway cannot be reached.", Err: err}
+		return &Error{Message: "The gateway cannot be reached.", Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 16<<20))
@@ -109,10 +119,10 @@ func (c *Client) call(ctx context.Context, method, path string, body any) (Statu
 		if decoder.Decode(answer) != nil || answer.Message == "" {
 			answer.Message = "The gateway returned an error. Its log has the details."
 		}
-		return status, answer
+		return answer
 	}
-	if err := decoder.Decode(&status); err != nil {
-		return status, &Error{Message: "The gateway's answer could not be read.", Err: err}
+	if err := decoder.Decode(into); err != nil {
+		return &Error{Message: "The gateway's answer could not be read.", Err: err}
 	}
-	return status, nil
+	return nil
 }

@@ -491,3 +491,67 @@ export type EndpointDetail = Endpoint & {
   }[];
   gateway: GatewayView;
 };
+
+/** When something was last seen. Stale is more than seven days ago. */
+export type Seen = "connected" | "recent" | "stale" | "never";
+
+/** A kind of client that was seen on a server. */
+export type Consumer = {
+  id: number;
+  via: "direct" | "gateway" | "pool" | "unclear";
+  endpoint_id: string;
+  endpoint_name: string;
+  /** Empty if hidden, or if a direct client is on the server itself. */
+  address: string;
+  /** Empty if only the gateway saw it. */
+  role: string;
+  database: string;
+  application: string;
+  replication: boolean;
+  connections: number;
+  first_seen: string;
+  last_seen: string;
+  state: Exclude<Seen, "never">;
+  /** IDs of the declared applications that it fits. */
+  declared: string[];
+};
+
+/** An application that someone says uses a server. */
+export type Dependency = {
+  id: string;
+  connection_id: string;
+  name: string;
+  owner: string;
+  note: string;
+  database: string;
+  role: string;
+  application: string;
+  address: string;
+  created_at: string;
+  state: Seen;
+  last_seen: string | null;
+};
+
+/** What the samples of a server can and cannot show. */
+export type Coverage = {
+  since: string;
+  sampled_at: string;
+  unwatched_seconds: number;
+  opened: number;
+  seen: number;
+  full_view: boolean;
+  gateway_problem: string;
+  overflow_at: string | null;
+};
+
+export type ServerUse = {
+  connection_id: string;
+  name: string;
+  purpose: "source" | "target";
+  /** Why the latest sample failed, or "". */
+  problem: string;
+  /** Null until the first sample. */
+  coverage: Coverage | null;
+  consumers: Consumer[];
+  dependencies: Dependency[];
+};

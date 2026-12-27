@@ -453,6 +453,9 @@ func TestControlNeedsTheToken(t *testing.T) {
 		if _, err := client.Apply(t.Context(), route); err == nil {
 			t.Errorf("token %q may change routes", wrong)
 		}
+		if _, err := client.Sessions(t.Context()); err == nil {
+			t.Errorf("token %q may see who is connected", wrong)
+		}
 		if _, err := client.Status(t.Context()); err == nil {
 			t.Errorf("token %q may read routes", wrong)
 		}
@@ -613,5 +616,51 @@ func TestPoolSettingsAreChecked(t *testing.T) {
 	assertCode(t, g.Apply(t.Context(), route), Refused)
 	if strings.Contains(fmt.Sprint(route.Redacted()), good.Password) {
 		t.Error("the password is still in a redacted route")
+	}
+}
+
+func TestSessionsAreListedWithBothSides(t *testing.T) {
+	seen := make(chan string, 4)
+	port := serve(t, func(conn *net.TCPConn) {
+		if first, _ := io.ReadAll(io.LimitReader(conn, 1)); len(first) > 0 { // not a check of the server
+			seen <- conn.RemoteAddr().String()
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	})
+	g, _ := run(t, config(t))
+	route := Route{ID: "a", Name: "app", Listen: freePort(t), State: Open, Host: "127.0.0.1", Port: port, Epoch: 1}
+	apply(t, g, route)
+	conn := dial(t, route.Listen)
+	_, _ = io.WriteString(conn, "x")
+	server := <-seen
+	got := g.Sessions().Sessions
+	if len(got) != 1 || got[0].Endpoint != "a" || got[0].Ended != nil || got[0].Pool ||
+		got[0].Client.String() != conn.LocalAddr().String() || got[0].Server.String() != server {
+		t.Fatalf("got %+v, want client %s and server side %s", got, conn.LocalAddr(), server)
+	}
+	_ = conn.Close()
+	eventually(t, "the session is listed as ended", func() bool {
+		got := g.Sessions().Sessions
+		return len(got) == 1 && got[0].Ended != nil && got[0].Server.String() == server
+	})
+
+	// It forgets the oldest instead of growing without limit, and says so.
+	g.mu.Lock()
+	for range maxRemember {
+		g.ended(got[0])
+	}
+	g.mu.Unlock()
+	if now := g.Sessions(); len(now.Sessions) != maxRemember || !now.Truncated {
+		t.Errorf("%d sessions, truncated %v", len(now.Sessions), now.Truncated)
+	}
+	g.mu.Lock()
+	old := time.Now().Add(-2 * remember)
+	for i := range g.past {
+		g.past[i].Ended = &old
+	}
+	g.forgot = old
+	g.mu.Unlock()
+	if now := g.Sessions(); len(now.Sessions) != 0 || now.Truncated {
+		t.Errorf("old sessions are still listed: %d", len(now.Sessions))
 	}
 }

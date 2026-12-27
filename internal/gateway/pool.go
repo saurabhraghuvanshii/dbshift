@@ -95,15 +95,19 @@ type pool struct {
 	dir  string // for its settings, which include a password
 	kick chan struct{}
 
-	mu      sync.Mutex
-	route   Route
-	retired bool // the process has to go
-	status  PoolStatus
-	changed chan struct{} // closed when status changes
+	mu          sync.Mutex
+	route       Route
+	retired     bool // the process has to go
+	status      PoolStatus
+	changed     chan struct{}                // closed when status changes
+	servers     map[netip.AddrPort]time.Time // PgBouncer's side of its connections, and when it last had them
+	clients     map[poolClientKey]PoolClient
+	serversRead time.Time
 
 	// Used only by run.
-	process *process
-	written string // the settings that the process has
+	process     *process
+	written     string // the settings that the process has
+	clientsRead time.Time
 }
 
 // process is a running PgBouncer.
@@ -118,6 +122,7 @@ func (g *Gateway) newPool(route Route) *pool {
 	p := &pool{
 		g: g, dir: filepath.Join(g.StateDir, "pools", route.ID), kick: make(chan struct{}, 1),
 		route: route, changed: make(chan struct{}),
+		servers: map[netip.AddrPort]time.Time{}, clients: map[poolClientKey]PoolClient{},
 	}
 	g.working.Go(p.run)
 	return p
@@ -260,7 +265,10 @@ func (p *pool) step(route Route) (PoolStatus, error) {
 		return status, err
 	}
 	status.Paused = route.State == Closed
-	return status, read(ctx, console, &status)
+	if err := read(ctx, console, &status); err != nil {
+		return status, err
+	}
+	return status, p.readPeople(ctx, console, route.ID)
 }
 
 // setPaused pauses or resumes, if that is not the state already. PAUSE works

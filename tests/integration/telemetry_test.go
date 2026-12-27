@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/saurabhraghuvanshii/dbshift/internal/gateway"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/telemetry"
 )
@@ -21,7 +22,10 @@ import (
 // parallel, and each removes what it made.
 
 // measure runs the collector that ships, only more often.
-func (s *stack) measure() {
+func (s *stack) measure() { s.measureWith(nil) }
+
+// measureWith also asks a gateway.
+func (s *stack) measureWith(remote *gateway.Client) {
 	s.t.Helper()
 	scanner, err := newScanner(s.pool)
 	if err != nil {
@@ -32,7 +36,7 @@ func (s *stack) measure() {
 	go func() {
 		defer close(done)
 		telemetry.New(telemetry.Config{
-			Log: slog.New(slog.NewJSONHandler(s.log, nil)), Scanner: scanner, Every: 300 * time.Millisecond, Poll: 50 * time.Millisecond,
+			Log: slog.New(slog.NewJSONHandler(s.log, nil)), Scanner: scanner, Gateway: remote, Every: 300 * time.Millisecond, Poll: 50 * time.Millisecond,
 		}).Run(ctx)
 	}()
 	s.t.Cleanup(func() { cancel(); <-done })

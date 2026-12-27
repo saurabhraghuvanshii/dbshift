@@ -72,6 +72,8 @@ type Gateway struct {
 	endpoints map[string]*endpoint
 	sessions  int
 	stopped   bool
+	past      []Session // ended ones, oldest first
+	forgot    time.Time // when one had to be left out of past
 	working   sync.WaitGroup
 }
 

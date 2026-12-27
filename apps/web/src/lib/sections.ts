@@ -34,10 +34,6 @@ export const sections: readonly Section[] = [
   {
     slug: "dependencies",
     title: "Dependencies",
-    planned: {
-      summary: "See which applications use each database.",
-      phase: 10,
-    },
   },
   {
     slug: "experiments",

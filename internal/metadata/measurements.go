@@ -25,6 +25,9 @@ type Measured struct {
 	DiskFreeBytes  *int64 `json:"disk_free_bytes"`
 	DiskTotalBytes *int64 `json:"disk_total_bytes"`
 	AgentProblem   string `json:"agent_problem"`
+
+	// Consumers is stored by itself.
+	Consumers *ConsumerSample `json:"-"`
 }
 
 // Limits say when a server needs attention.
@@ -131,6 +134,11 @@ func (s *Store) SaveMeasurement(ctx context.Context, d Due, m Measured, alerts [
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM dbshift.alerts WHERE connection_id = $1 AND resolved_at < now() - $2::interval", d.ConnectionID, alertAge); err != nil {
 			return err
+		}
+		if m.Consumers != nil {
+			if err := saveConsumers(ctx, tx, d.ConnectionID, *m.Consumers); err != nil {
+				return err
+			}
 		}
 		changes, err = updateAlerts(ctx, tx, d.ConnectionID, alerts, true)
 		return err

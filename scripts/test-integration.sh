@@ -27,9 +27,9 @@ parts=(
   '^(TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
   '^TestGateway.*$'
   '^TestPool.*$'
-  '^TestReader.*$'
+  '^(TestReader.*|TestDependenc.*|TestDeclared.*|TestTranslated.*|TestTooManyClients.*)$'
 )
-named='^(TestGateway.*|TestPool.*|TestReader.*|TestKilledWorker.*|TestLogical.*|TestSchemaChangeStopsTheRun|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated|TestLive.*|TestTargetCrash.*|TestAbort.*|TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
+named='^(TestGateway.*|TestPool.*|TestReader.*|TestDependenc.*|TestDeclared.*|TestTranslated.*|TestTooManyClients.*|TestKilledWorker.*|TestLogical.*|TestSchemaChangeStopsTheRun|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated|TestLive.*|TestTargetCrash.*|TestAbort.*|TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
 older=(3 5 9) # parts that need the other PostgreSQL versions
 pids=()
 for i in "${!parts[@]}" ${#parts[@]}; do

@@ -121,7 +121,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 			Steps: live.Steps(scanner), Cleanup: live.Cleanup(scanner),
 		}).Run(workCtx)
 	})
-	working.Go(func() { telemetry.New(telemetry.Config{Log: log, Scanner: scanner}).Run(workCtx) })
+	working.Go(func() { telemetry.New(telemetry.Config{Log: log, Scanner: scanner, Gateway: client}).Run(workCtx) })
 	if apiConfig.Routes != nil {
 		working.Go(func() { apiConfig.Routes.Run(workCtx) })
 	}

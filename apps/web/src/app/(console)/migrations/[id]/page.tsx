@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { DependencyImpact } from "@/components/dependency-impact";
 import { ReplicationSection } from "@/components/replication";
 import { NotLoaded, PageHeader, Panel, Section } from "@/components/ui";
 import { Verdict } from "@/components/verdict";
@@ -183,6 +184,7 @@ export default async function MigrationPage({
       {migration.replicating && (
         <ReplicationSection id={migration.id} strategy={migration.strategy} />
       )}
+      <DependencyImpact migration={migration} />
       {report && <Results report={report} />}
     </>
   );

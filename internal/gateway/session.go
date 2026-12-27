@@ -17,6 +17,7 @@ type session struct {
 	end     context.CancelFunc
 	done    chan struct{}
 	in, out atomic.Int64
+	seen    Session // guarded by the gateway's mu
 }
 
 // serve starts a session if the route allows one. The decision and the entry
@@ -33,7 +34,9 @@ func (g *Gateway) serve(e *endpoint, client *net.TCPConn) {
 		_ = client.Close()
 		return
 	}
-	s := &session{route: e.status.Route, end: cancel, done: make(chan struct{})}
+	from, to := addrPort(client.RemoteAddr()), addrPort(client.LocalAddr())
+	s := &session{route: e.status.Route, end: cancel, done: make(chan struct{}),
+		seen: Session{Endpoint: e.status.Route.ID, Client: from, Started: time.Now(), near: from.Addr() == to.Addr()}}
 	e.sessions[s] = struct{}{}
 	e.status.Total++
 	g.sessions++
@@ -44,6 +47,7 @@ func (g *Gateway) serve(e *endpoint, client *net.TCPConn) {
 		cancel()
 		g.mu.Lock()
 		delete(e.sessions, s)
+		g.ended(s.seen)
 		g.sessions--
 		e.status.BytesIn += s.in.Load()
 		e.status.BytesOut += s.out.Load()
@@ -76,6 +80,9 @@ func (g *Gateway) carry(ctx context.Context, e *endpoint, s *session, client *ne
 		return false, true
 	}
 	defer func() { _ = server.Close() }()
+	g.mu.Lock()
+	s.seen.Server = addrPort(server.LocalAddr())
+	g.mu.Unlock()
 	// Closing both ends is what interrupts reads and writes in progress.
 	stop := context.AfterFunc(ctx, func() {
 		_ = client.Close()

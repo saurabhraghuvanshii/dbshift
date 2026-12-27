@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
+	"github.com/saurabhraghuvanshii/dbshift/internal/gateway"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/physical"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
@@ -19,6 +20,8 @@ import (
 type Config struct {
 	Log     *slog.Logger
 	Scanner scan.Scanner
+	// Gateway is nil if this install has none.
+	Gateway *gateway.Client
 
 	// The rest has defaults and is set only by tests.
 	Every time.Duration // between two measurements of one server
@@ -150,6 +153,27 @@ func (c *Collector) measure(ctx context.Context, due metadata.Due) (*metadata.Me
 			return nil, errReplaced
 		}
 	}
-	m.Server, err = postgres.ReadServer(ctx, c.Scanner.Policy, params)
-	return m, err
+	if m.Server, err = postgres.ReadServer(ctx, c.Scanner.Policy, params); err != nil {
+		return nil, err
+	}
+	var p *proxy
+	if c.Gateway != nil {
+		// Asked after the server, and it remembers ended sessions, so it knows
+		// every one that the server showed.
+		p = &proxy{Endpoints: map[string]bool{}}
+		if p.Sessions, err = c.Gateway.Sessions(ctx); err != nil {
+			p.Problem = "The gateway did not answer, so sessions from its address were left out."
+		}
+		endpoints, err := c.Scanner.Store.Endpoints(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range endpoints {
+			if e.ConnectionID == due.ConnectionID {
+				p.Endpoints[e.ID] = true
+			}
+		}
+	}
+	m.Consumers = sample(m.Server, p)
+	return m, nil
 }

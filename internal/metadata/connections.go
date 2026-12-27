@@ -144,6 +144,9 @@ func (s *Store) ReplaceConnection(ctx context.Context, actor auth.Principal, id 
 		if err := moveEndpoints(ctx, tx, actor, id, in, found); err != nil {
 			return err
 		}
+		if err := forgetConsumers(ctx, tx, id, in.Host, in.Port); err != nil {
+			return err
+		}
 		newSecret, err := s.insertSecret(ctx, tx, in.Password)
 		if err != nil {
 			return err

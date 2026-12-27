@@ -43,6 +43,7 @@ test("every sidebar page opens and unbuilt ones say so", async ({ page }) => {
     "Migrations",
     "Gateway",
     "Replication",
+    "Dependencies",
     "Audit",
     "Settings",
   ];

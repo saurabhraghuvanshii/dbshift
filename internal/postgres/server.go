@@ -31,6 +31,8 @@ type ServerState struct {
 	Archive        Archive      `json:"archive"`
 	Slots          []ServerSlot `json:"slots"`
 	Senders        []WALSender  `json:"senders"`
+	// Clients is not part of the stored measurement.
+	Clients *Clients `json:"-"`
 }
 
 // Archive is how WAL archiving goes.
@@ -146,7 +148,10 @@ func ReadServer(ctx context.Context, policy destination.Policy, params Params) (
 		if err != nil {
 			return err
 		}
-		s.Senders, err = pgx.AppendRows([]WALSender{}, rows, pgx.RowToStructByPos[WALSender])
+		if s.Senders, err = pgx.AppendRows([]WALSender{}, rows, pgx.RowToStructByPos[WALSender]); err != nil {
+			return err
+		}
+		s.Clients, err = readClients(ctx, tx)
 		return err
 	})
 	if err != nil {

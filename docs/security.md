@@ -72,6 +72,7 @@ DBShift signs in to every registered server about every 15 seconds and reads its
 - Whoever has `DBSHIFT_GATEWAY_TOKEN` can change routes, but only to addresses on the gateway's own allowlist.
 - A [pool](pooling.md) decrypts what goes through it, on the gateway's machine. The gateway's state directory then holds the password of a role that can read the password hashes of ordinary roles. Protect that machine like a database server.
 - Superusers and replication roles cannot use a pool.
+- DBShift stores addresses, role names and application names of the [clients of each server](dependencies.md) for up to 90 days. Everyone with a role in DBShift can see them.
 - The gateway does not limit who may connect. PostgreSQL does. Restrict its ports with a firewall.
 
 ## The target agent
