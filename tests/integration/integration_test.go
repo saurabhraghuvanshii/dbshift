@@ -197,29 +197,44 @@ func start(t *testing.T, binary, addrVar string, env []string, args ...string) (
 	}
 	addr := listener.Addr().String()
 	_ = listener.Close()
+	launch(t, binary, addr, append([]string{addrVar + "=" + addr}, env...), args...)
+	return "http://" + addr
+}
 
+// launch is start for a given address. The service can be killed before the
+// test ends.
+func launch(t *testing.T, binary, addr string, env []string, args ...string) (kill func()) {
+	t.Helper()
 	cmd := exec.Command(filepath.Join(binDir, binary), args...)
-	cmd.Env = append(append(os.Environ(), addrVar+"="+addr), env...)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	killed := false
 	t.Cleanup(func() {
+		if killed {
+			return
+		}
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("%s did not stop cleanly: %v", binary, err)
 		}
 	})
-	baseURL = "http://" + addr
+	kill = func() {
+		killed = true
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
 	for range 100 {
-		if resp, err := http.Get(baseURL + "/healthz"); err == nil {
+		if resp, err := http.Get("http://" + addr + "/healthz"); err == nil {
 			_ = resp.Body.Close()
-			return baseURL
+			return kill
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("%s did not start", binary)
-	return ""
+	return nil
 }
 
 func readiness(t *testing.T, baseURL string) (code int, status, detail string) {
@@ -266,7 +281,7 @@ func TestControlPlaneStaysAliveWithoutDatabase(t *testing.T) {
 }
 
 func TestGatewayRunsAloneAndIsNotReady(t *testing.T) {
-	base := start(t, "gateway", "DBSHIFT_GATEWAY_ADMIN_ADDR", []string{"DBSHIFT_METADATA_URL="})
+	base := start(t, "gateway", "DBSHIFT_GATEWAY_ADMIN_ADDR", []string{"DBSHIFT_METADATA_URL=", "DBSHIFT_GATEWAY_STATE_DIR=" + t.TempDir()})
 	if code, status, _ := readiness(t, base); code != 503 || status != "not_ready" {
 		t.Fatalf("got %d %s", code, status)
 	}

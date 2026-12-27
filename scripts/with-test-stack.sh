@@ -34,6 +34,10 @@ DBSHIFT_LAB_TARGET_PORT=$((15442 + offset))
 DBSHIFT_LAB_AGENT_PORT=$((15443 + offset))
 DBSHIFT_LAB_IDENTITY_PORT=$((15556 + offset))
 DBSHIFT_CONSOLE_PORT=$((13000 + offset))
+DBSHIFT_GATEWAY_PORTS="$((16432 + offset))-$((16441 + offset))"
+DBSHIFT_GATEWAY_HOST=127.0.0.1
+DBSHIFT_GATEWAY_TOKEN=$(openssl rand -hex 24)
+DBSHIFT_GATEWAY_STATE_DIR="$work/gateway"
 
 scripts/lab-certs.sh "$DBSHIFT_LAB_TLS_DIR" "$DBSHIFT_LAB_AGENT_TLS_DIR"
 CGO_ENABLED=0 go build -trimpath -o "$DBSHIFT_BIN_DIR/" ./cmd/dbshift-agent

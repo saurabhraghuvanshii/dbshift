@@ -10,6 +10,8 @@ People sign in through your OpenID Connect provider. DBShift decides what they m
 | See measurements and alerts               | ✓      | ✓        | ✓        | ✓     |
 | Add, change, check and delete connections |        | ✓        |          | ✓     |
 | See migration plans and reports           | ✓      | ✓        | ✓        | ✓     |
+| See gateway endpoints                     | ✓      | ✓        | ✓        | ✓     |
+| Add, close, open and remove endpoints     |        | ✓        |          | ✓     |
 | Create, check and delete migration plans  |        | ✓        |          | ✓     |
 | Start, abort and resume runs              |        | ✓        |          | ✓     |
 | Approve runs                              |        |          | ✓        | ✓     |
@@ -62,6 +64,13 @@ DBShift checks the address it is about to connect to, after DNS. Link-local addr
 ## Continuous measurements
 
 DBShift signs in to every registered server about every 15 seconds and reads its WAL state in a read-only transaction. If you change a role's password on the server, also change it in DBShift, or delete the connection: it keeps trying, down to every 2 minutes. To stop the measurements of a server, delete its connection.
+
+## The gateway
+
+- PostgreSQL sees the gateway's address instead of the application's. Review `pg_hba.conf` before you put a server behind it, above all rules that trust local connections. See [Gateway](gateway.md#what-you-must-know-first).
+- TLS stays between application and PostgreSQL. The gateway holds no certificates or database passwords and cannot read traffic.
+- Whoever has `DBSHIFT_GATEWAY_TOKEN` can change routes, but only to addresses on the gateway's own allowlist.
+- The gateway does not limit who may connect. PostgreSQL does. Restrict its ports with a firewall.
 
 ## The target agent
 

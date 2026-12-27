@@ -37,6 +37,7 @@ DBShift supports PostgreSQL 15 to 19.
 | Roles that own objects, hold privileges or can log in             |                      | ✓                |
 | Whether the target role may create the schema                     |                      | ✓                |
 | A fitting `pg_dump`, `pg_restore` and `psql`                      |                      | ✓                |
+| Certificates cover the gateway's name, if there is one            | ✓                    | ✓                |
 | WAL archiving                                                     | ✓                    | ✓                |
 
 ## What is not checked
@@ -46,7 +47,6 @@ DBShift supports PostgreSQL 15 to 19.
 - **Whether the target can reach the source** and trusts its certificate. See [Logical runs](runs.md#logical-runs).
 - **Whether an extension's own tables hold rows you need.** DBShift warns about such extensions, but does not copy their rows.
 - **How long a migration will take.** DBShift does not guess.
-- **Whether certificates cover the gateway's name.** This comes with the gateway in Phase 08.
 - **Application queries**, and changes in behaviour between major versions.
 
 Servers can change after the checks. Run them again before you act on a report.

@@ -10,6 +10,8 @@
 | `cmd/dbshift-agent`, `internal/agent`                       | Program beside a target that replaces its data             |
 | `cmd/workload`, `internal/workload`                         | Lab writes and the lost-write checker                      |
 | `internal/metadata`                                         | Metadata database access and SQL migrations                |
+| `internal/gateway`                                          | Proxy, its routes and its control API                      |
+| `internal/routing`                                          | Makes the gateway follow the metadata database             |
 | `internal/postgres`                                         | Reads facts from source and target servers                 |
 | `internal/preflight`                                        | Compatibility rules; makes no connections itself           |
 | `internal/scan`                                             | Reads both servers of a plan and applies the rules         |
@@ -35,7 +37,7 @@
 | ------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------- |
 | `DBSHIFT_METADATA_URL`                                                                     | control plane          | Metadata database. Scripts build it from `.env`               |
 | `DBSHIFT_SECRET_KEY`                                                                       | control plane          | 32 random bytes in base64. Encrypts stored database passwords |
-| `DBSHIFT_ALLOWED_DESTINATIONS`                                                             | control plane          | Where DBShift may connect. Empty means nowhere                |
+| `DBSHIFT_ALLOWED_DESTINATIONS`                                                             | control plane, gateway | Where DBShift may connect. Empty means nowhere                |
 | `DBSHIFT_OIDC_ISSUER`, `DBSHIFT_OIDC_CLIENT_ID`, `DBSHIFT_OIDC_CLIENT_SECRET`              | control plane          | Identity provider                                             |
 | `DBSHIFT_FIRST_ADMIN_SUBJECT`                                                              | control plane          | Who becomes admin while there is none                         |
 | `DBSHIFT_PUBLIC_URL`                                                                       | control plane, console | Address people use for the console                            |
@@ -43,9 +45,9 @@
 | `DBSHIFT_GATEWAY_ADMIN_ADDR`                                                               | gateway                | Listen address, default `127.0.0.1:8081`                      |
 | `DBSHIFT_AGENT_CA_FILE`, `DBSHIFT_AGENT_CLIENT_CERT_FILE`, `DBSHIFT_AGENT_CLIENT_KEY_FILE` | control plane          | How it proves itself to agents. Defaults to the lab's         |
 | `DBSHIFT_PG_BIN_DIRS`                                                                      | control plane          | Where to find `pg_dump`, like `PATH`. Empty means `PATH`      |
-| `DBSHIFT_CONTROL_PLANE_URL`, `DBSHIFT_GATEWAY_ADMIN_URL`                                   | console server         | Where the services are                                        |
+| `DBSHIFT_CONTROL_PLANE_URL`                                                                | console server         | Where the control plane is                                    |
 
-Settings that contain `LAB` are used only by the Compose lab. The agent has [its own settings](agent.md#settings).
+Settings that contain `LAB` are used only by the Compose lab. The [agent](agent.md#settings) and the [gateway](gateway.md#settings) have more settings.
 
 ## Lab
 
@@ -70,7 +72,7 @@ For a logical run, run `make lab-workload` first and move the database `dbshift_
 Both services answer `GET /healthz` and `GET /readyz`.
 
 - `/healthz` returns 200 while the process is running.
-- `/readyz` returns 200 only if every check passes, otherwise 503 with the reason. The control plane checks that its database is reachable and at the right schema version. The gateway is never ready until routing exists.
+- `/readyz` returns 200 only if every check passes, otherwise 503 with the reason. The control plane checks that its database is reachable and at the right schema version. The gateway checks that every endpoint can listen and that its server answers. Without any endpoint it is not ready.
 
 The control plane starts even if its database is down, and becomes ready once the database recovers.
 
@@ -87,9 +89,11 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 18080 and 18081. The integration tests run in seven parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 16432 to 16441, 18080 and 18081. The integration tests run in eight parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
 
 ## Troubleshooting
+
+**"DBSHIFT_GATEWAY_TOKEN is not set" after updating:** run `make bootstrap`, which adds the new settings to `.env`.
 
 **"The agent's address is not on the allowlist" after updating:** `.env` keeps its old settings. Set `DBSHIFT_ALLOWED_DESTINATIONS=127.0.0.1/32:55441-55443`, then restart `make dev`.
 

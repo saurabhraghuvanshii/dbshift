@@ -24,9 +24,10 @@ parts=(
   '^(TestLogicalReplicationAcrossVersions|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated)$'
   '^(TestLive.*|TestKilledWorkerResumesWithoutASecondCopy|TestTargetCrash.*|TestAbort.*)$'
   '^(TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
+  '^TestGateway.*$'
 )
-named='^(TestKilledWorker.*|TestLogical.*|TestSchemaChangeStopsTheRun|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated|TestLive.*|TestTargetCrash.*|TestAbort.*|TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
-older=(3 5 6) # parts that need the other PostgreSQL versions
+named='^(TestGateway.*|TestKilledWorker.*|TestLogical.*|TestSchemaChangeStopsTheRun|TestTargetThatCannotReachTheSource|TestUnsupportedObjectsAreNeverReplicated|TestLive.*|TestTargetCrash.*|TestAbort.*|TestInactiveSlot.*|TestSlotThatLoses.*|TestLagIsNotRetention|TestArchivingIsMeasured|TestServerAccess)$'
+older=(3 5 7) # parts that need the other PostgreSQL versions
 pids=()
 for i in "${!parts[@]}" ${#parts[@]}; do
   choice=(-test.skip "$named")

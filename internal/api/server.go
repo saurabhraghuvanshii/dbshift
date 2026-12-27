@@ -20,10 +20,12 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/agent"
 	"github.com/saurabhraghuvanshii/dbshift/internal/auth"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
+	"github.com/saurabhraghuvanshii/dbshift/internal/gateway"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/monitor"
 	"github.com/saurabhraghuvanshii/dbshift/internal/pgtools"
 	"github.com/saurabhraghuvanshii/dbshift/internal/postgres"
+	"github.com/saurabhraghuvanshii/dbshift/internal/routing"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 )
 
@@ -44,17 +46,24 @@ type Server struct {
 	discoveries *limiters
 	streams     streams
 	monitor     *monitor.Monitor
+	routes      *routing.Reconciler
+	ports       gateway.Ports
 }
 
 // Config holds what the API needs.
 type Config struct {
-	Log       *slog.Logger
-	Store     *metadata.Store
-	Policy    destination.Policy
-	Agents    *agent.Client
-	Tools     pgtools.Tools
-	PublicURL *url.URL
-	OIDC      OIDCConfig
+	Log    *slog.Logger
+	Store  *metadata.Store
+	Policy destination.Policy
+	Agents *agent.Client
+	Tools  pgtools.Tools
+	// GatewayHost is the name applications use for the gateway, if any.
+	GatewayHost string
+	PublicURL   *url.URL
+	OIDC        OIDCConfig
+	// Routes is nil if no gateway is configured. Ports are those it offers.
+	Routes *routing.Reconciler
+	Ports  gateway.Ports
 	// Stopping closes when the process is about to end. Event streams, which
 	// would otherwise never finish, end then.
 	Stopping <-chan struct{}
@@ -64,10 +73,12 @@ type Config struct {
 func Handler(cfg Config) (http.Handler, error) {
 	s := &Server{
 		log: cfg.Log, store: cfg.Store, policy: cfg.Policy, publicURL: cfg.PublicURL,
-		scanner: scan.Scanner{Store: cfg.Store, Policy: cfg.Policy, Agents: cfg.Agents, Tools: cfg.Tools}, stopping: cfg.Stopping,
+		scanner: scan.Scanner{Store: cfg.Store, Policy: cfg.Policy, Agents: cfg.Agents, Tools: cfg.Tools, GatewayHost: cfg.GatewayHost}, stopping: cfg.Stopping,
 		oidc:        newOIDCClient(cfg.OIDC, cfg.PublicURL),
 		signIns:     rate.NewLimiter(5, 30),
 		monitor:     monitor.New(),
+		routes:      cfg.Routes,
+		ports:       cfg.Ports,
 		requests:    &limiters{limit: 20, burst: 100},
 		discoveries: &limiters{limit: 0.5, burst: 10},
 	}
@@ -100,6 +111,11 @@ func Handler(cfg Config) (http.Handler, error) {
 	mux.Handle("POST /v1/migrations/{id}/approve", s.allow(auth.ApproveMigrations, s.command(s.approveRun)))
 	mux.Handle("POST /v1/migrations/{id}/abort", s.allow(auth.WriteMigrations, s.command(s.abortRun)))
 	mux.Handle("POST /v1/migrations/{id}/resume", s.allow(auth.WriteMigrations, s.command(s.resumeRun)))
+	mux.Handle("GET /v1/endpoints", s.allow(auth.ReadGateway, s.listEndpoints))
+	mux.Handle("POST /v1/endpoints", s.allow(auth.WriteGateway, s.createEndpoint))
+	mux.Handle("GET /v1/endpoints/{id}", s.allow(auth.ReadGateway, s.getEndpoint))
+	mux.Handle("PUT /v1/endpoints/{id}/state", s.allow(auth.WriteGateway, s.setEndpointState))
+	mux.Handle("DELETE /v1/endpoints/{id}", s.allow(auth.WriteGateway, s.deleteEndpoint))
 	mux.Handle("GET /v1/audit", s.allow(auth.ReadAudit, s.listAudit))
 	mux.Handle("GET /v1/audit/export", s.allow(auth.ReadAudit, s.exportAudit))
 	mux.Handle("GET /v1/users", s.allow(auth.ManageAccess, s.listUsers))
@@ -268,7 +284,7 @@ func (s *Server) storeError(w http.ResponseWriter, doing string, err error) {
 	case errors.Is(err, metadata.ErrNameTaken):
 		writeError(w, http.StatusConflict, "name_taken", "This name is already in use.")
 	case errors.Is(err, metadata.ErrInUse):
-		writeError(w, http.StatusConflict, "in_use", "A migration plan uses this connection. Delete the plan first.")
+		writeError(w, http.StatusConflict, "in_use", "A migration plan or a gateway endpoint uses this connection. Delete that first.")
 	case errors.Is(err, metadata.ErrWrongPurpose):
 		writeError(w, http.StatusConflict, "wrong_purpose", "A plan needs one source connection and one target connection.")
 	case errors.Is(err, metadata.ErrRunActive):
@@ -283,6 +299,16 @@ func (s *Server) storeError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusConflict, "plan_changed", "This is not what the run is waiting for. Load it again and review it.")
 	case errors.Is(err, metadata.ErrKeyReused):
 		writeError(w, http.StatusConflict, "key_reused", "This Idempotency-Key was already used for a different request.")
+	case errors.Is(err, metadata.ErrStaleEpoch):
+		writeError(w, http.StatusConflict, "stale_epoch", "Someone changed this route in the meantime. Load it again and review it.")
+	case errors.Is(err, metadata.ErrPortTaken):
+		writeError(w, http.StatusConflict, "port_taken", "Another endpoint uses this port.")
+	case errors.Is(err, metadata.ErrDatabaseRouted):
+		writeError(w, http.StatusConflict, "database_routed", "This database already has an endpoint. Two could lead its writes to different servers.")
+	case errors.Is(err, metadata.ErrNotRoutable):
+		writeError(w, http.StatusConflict, "not_routable", "An endpoint needs a source connection to a primary server that has this database.")
+	case errors.Is(err, metadata.ErrEndpointServer):
+		writeError(w, http.StatusConflict, "endpoint_server", "A gateway endpoint uses this connection, so it must stay a source and lead to the same primary server.")
 	case errors.Is(err, metadata.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "last_admin", "Make someone else an admin first. There must always be one.")
 	default:

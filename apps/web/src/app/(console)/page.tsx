@@ -65,7 +65,11 @@ export default async function OverviewPage() {
           <Link href="/replication" className="underline">
             Replication
           </Link>{" "}
-          page.
+          page. Applications can already connect through the{" "}
+          <Link href="/gateway" className="underline">
+            Gateway
+          </Link>
+          .
         </p>
       </section>
     </>

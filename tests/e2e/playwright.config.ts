@@ -20,7 +20,10 @@ export default defineConfig({
       command: "bin/control-plane serve",
       cwd: root,
       url: "http://127.0.0.1:18080/readyz",
-      env: { DBSHIFT_CONTROL_PLANE_ADDR: "127.0.0.1:18080" },
+      env: {
+        DBSHIFT_CONTROL_PLANE_ADDR: "127.0.0.1:18080",
+        DBSHIFT_GATEWAY_ADMIN_URL: "http://127.0.0.1:18081",
+      },
     },
     {
       command: "bin/gateway",

@@ -31,15 +31,18 @@ const (
 	WriteMigrations  Permission = "migrations:write"
 	// ApproveMigrations must never be given to a role that tokens can hold.
 	ApproveMigrations Permission = "migrations:approve"
-	ReadAudit         Permission = "audit:read"
-	ManageAccess      Permission = "access:manage"
+	// WriteGateway can interrupt applications, but not move them elsewhere.
+	ReadGateway  Permission = "gateway:read"
+	WriteGateway Permission = "gateway:write"
+	ReadAudit    Permission = "audit:read"
+	ManageAccess Permission = "access:manage"
 )
 
 var granted = map[Role][]Permission{
-	Viewer:   {ReadConnections, ReadMigrations},
-	Operator: {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations},
-	Approver: {ReadConnections, ReadMigrations, ApproveMigrations, ReadAudit},
-	Admin:    {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ApproveMigrations, ReadAudit, ManageAccess},
+	Viewer:   {ReadConnections, ReadMigrations, ReadGateway},
+	Operator: {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ReadGateway, WriteGateway},
+	Approver: {ReadConnections, ReadMigrations, ReadGateway, ApproveMigrations, ReadAudit},
+	Admin:    {ReadConnections, WriteConnections, ReadMigrations, WriteMigrations, ReadGateway, WriteGateway, ApproveMigrations, ReadAudit, ManageAccess},
 }
 
 // Permissions lists what a role may do.

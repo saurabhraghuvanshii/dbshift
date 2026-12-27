@@ -90,6 +90,9 @@ type Plan struct {
 	// CanCopySchema is whether DBShift has a pg_dump that fits both servers.
 	// Only logical plans need one.
 	CanCopySchema bool
+	// GatewayHost is the name applications use for the gateway. Empty without
+	// a gateway.
+	GatewayHost string
 }
 
 // Agent describes the program that would replace the target's data.
@@ -147,6 +150,7 @@ func Evaluate(plan Plan, source, target *postgres.Inventory) Report {
 		s.roles()
 		s.restore()
 	}
+	s.gateway()
 	s.backups()
 	capacity := s.capacity()
 
@@ -180,6 +184,28 @@ func (s *scan) servers() {
 		if side.InRecovery {
 			s.block(side.id+"_primary", "The "+side.id+" is a standby", "A standby is read-only and follows another server.",
 				"Connect to a primary server.")
+		}
+	}
+}
+
+// gateway checks that applications which verify certificates can reach both
+// servers through the gateway, which does not decrypt anything.
+func (s *scan) gateway() {
+	if s.plan.GatewayHost == "" {
+		return
+	}
+	for _, side := range s.sides() {
+		id, title := side.id+"_gateway_name", "The "+side.id+"'s certificate covers the gateway's name"
+		if side.Certificate == nil {
+			s.warn(id, "The "+side.id+" was reached without TLS",
+				"The gateway passes TLS through, so applications can only encrypt if the server does.",
+				"Turn on TLS on the server, with a certificate that includes "+s.plan.GatewayHost+".")
+		} else if err := side.Certificate.VerifyHostname(s.plan.GatewayHost); err != nil {
+			s.warn(id, "The "+side.id+"'s certificate does not cover the gateway's name",
+				"Applications that use sslmode=verify-full would refuse this server when they connect through the gateway.",
+				"Add "+s.plan.GatewayHost+" to the certificate's subject alternative names.")
+		} else {
+			s.pass(id, title, "")
 		}
 	}
 }

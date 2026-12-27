@@ -1,11 +1,15 @@
 export type Role = "viewer" | "operator" | "approver" | "admin";
 
 export const roles: readonly { value: Role; title: string; can: string }[] = [
-  { value: "viewer", title: "Viewer", can: "See connections and migrations" },
+  {
+    value: "viewer",
+    title: "Viewer",
+    can: "See connections, migrations and the gateway",
+  },
   {
     value: "operator",
     title: "Operator",
-    can: "See and change connections and migrations",
+    can: "See and change connections, migrations and the gateway",
   },
   {
     value: "approver",
@@ -21,6 +25,8 @@ export type Permission =
   | "migrations:read"
   | "migrations:write"
   | "migrations:approve"
+  | "gateway:read"
+  | "gateway:write"
   | "audit:read"
   | "access:manage";
 
@@ -375,4 +381,76 @@ export type ServerDetail = ServerStatus & {
   samples: Sample[];
   alerts: AlertRecord[];
   resolved: AlertRecord[];
+};
+
+export type RouteState = "open" | "closed" | "removed";
+
+/** What the gateway says about one of its endpoints. */
+export type EndpointStatus = {
+  route: {
+    id: string;
+    name: string;
+    listen: number;
+    state: RouteState;
+    host: string;
+    port: number;
+    epoch: number;
+  };
+  listening: boolean;
+  /** Null until the gateway has tried the server. */
+  reachable: boolean | null;
+  checked_at: string | null;
+  problem: string;
+  active: number;
+  total: number;
+  refused: number;
+  failed: number;
+  bytes_in: number;
+  bytes_out: number;
+};
+
+export type GatewayView = {
+  configured: boolean;
+  /** Why status is null, or "". */
+  problem: string;
+  status: {
+    started_at: string;
+    listen_host: string;
+    endpoints: EndpointStatus[];
+  } | null;
+  ports: string;
+  /** The name applications use, or "" if none was set. */
+  host: string;
+};
+
+export type Endpoint = {
+  id: string;
+  name: string;
+  port: number;
+  connection_id: string;
+  connection_name: string;
+  database: string;
+  /** Why the gateway does not follow the current route, or "". */
+  problem: string;
+  epoch: number;
+  state: RouteState;
+  backend_host: string;
+  backend_port: number;
+  changed_at: string;
+  /** Null until the gateway has confirmed the current route. */
+  acked_at: string | null;
+};
+
+export type EndpointDetail = Endpoint & {
+  epochs: {
+    epoch: number;
+    state: RouteState;
+    host: string;
+    port: number;
+    actor: string;
+    reason: string;
+    created_at: string;
+    acked_at: string | null;
+  }[];
+  gateway: GatewayView;
 };

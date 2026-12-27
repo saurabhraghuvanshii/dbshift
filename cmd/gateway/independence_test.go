@@ -14,7 +14,7 @@ func TestGatewayDoesNotDependOnMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dep := range strings.Fields(string(out)) {
-		if strings.HasSuffix(dep, "/internal/metadata") || strings.Contains(dep, "pgxpool") {
+		if strings.HasSuffix(dep, "/internal/metadata") || strings.HasSuffix(dep, "/internal/routing") || strings.Contains(dep, "jackc/pgx") {
 			t.Errorf("gateway depends on %s", dep)
 		}
 	}

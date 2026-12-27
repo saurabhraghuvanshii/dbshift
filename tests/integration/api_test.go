@@ -146,7 +146,9 @@ type stack struct {
 }
 
 // newStack serves the API over a new metadata database.
-func newStack(t *testing.T) *stack {
+func newStack(t *testing.T) *stack { return newStackWith(t, func(*api.Config) {}) }
+
+func newStackWith(t *testing.T, change func(*api.Config)) *stack {
 	t.Helper()
 	databaseURL := newDatabase(t)
 	runCommand(t, "control-plane", databaseURL, "migrate")
@@ -173,10 +175,12 @@ func newStack(t *testing.T) *stack {
 	server := httptest.NewUnstartedServer(nil)
 	s.url = "http://" + server.Listener.Addr().String()
 	publicURL, _ := url.Parse(s.url)
-	server.Config.Handler, err = api.Handler(api.Config{
+	cfg := api.Config{
 		Log: slog.New(slog.NewJSONHandler(s.log, nil)), Store: metadata.NewStore(pool, box), Policy: policy, PublicURL: publicURL, Agents: agents(policy), Tools: pgtools.Tools{Policy: policy},
 		OIDC: api.OIDCConfig{Issuer: s.provider.URL, ClientID: "dbshift", ClientSecret: "oidc-client-secret", FirstAdminSubject: "first"},
-	})
+	}
+	change(&cfg)
+	server.Config.Handler, err = api.Handler(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,6 +408,11 @@ func TestRolesAreEnforced(t *testing.T) {
 		{"POST", "/v1/migrations/" + none + "/abort", "operator admin"},
 		{"POST", "/v1/migrations/" + none + "/resume", "operator admin"},
 		{"POST", "/v1/migrations/" + none + "/approve", "approver admin"},
+		{"GET", "/v1/endpoints", "viewer operator approver admin"},
+		{"GET", "/v1/endpoints/" + none, "viewer operator approver admin"},
+		{"POST", "/v1/endpoints", "operator admin"},
+		{"PUT", "/v1/endpoints/" + none + "/state", "operator admin"},
+		{"DELETE", "/v1/endpoints/" + none, "operator admin"},
 		{"GET", "/v1/audit", "approver admin"},
 		{"GET", "/v1/audit/export", "approver admin"},
 		{"GET", "/v1/users", "admin"},
@@ -425,8 +434,8 @@ func TestRolesAreEnforced(t *testing.T) {
 			}
 		}
 	}
-	if n := s.count("SELECT count(*) FROM dbshift.audit_log WHERE outcome = 'denied' AND actor_label = 'v@test.invalid'"); n != 18 {
-		t.Errorf("viewer: %d refusals audited, want 18", n)
+	if n := s.count("SELECT count(*) FROM dbshift.audit_log WHERE outcome = 'denied' AND actor_label = 'v@test.invalid'"); n != 21 {
+		t.Errorf("viewer: %d refusals audited, want 21", n)
 	}
 }
 

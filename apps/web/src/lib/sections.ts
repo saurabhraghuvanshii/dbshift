@@ -18,10 +18,6 @@ export const sections: readonly Section[] = [
   {
     slug: "gateway",
     title: "Gateway",
-    planned: {
-      summary: "Manage database endpoints and the routes behind them.",
-      phase: 8,
-    },
   },
   {
     slug: "replication",

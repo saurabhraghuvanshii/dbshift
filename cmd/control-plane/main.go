@@ -20,11 +20,13 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/buildinfo"
 	"github.com/saurabhraghuvanshii/dbshift/internal/config"
 	"github.com/saurabhraghuvanshii/dbshift/internal/destination"
+	"github.com/saurabhraghuvanshii/dbshift/internal/gateway"
 	"github.com/saurabhraghuvanshii/dbshift/internal/health"
 	"github.com/saurabhraghuvanshii/dbshift/internal/httpserver"
 	"github.com/saurabhraghuvanshii/dbshift/internal/live"
 	"github.com/saurabhraghuvanshii/dbshift/internal/metadata"
 	"github.com/saurabhraghuvanshii/dbshift/internal/pgtools"
+	"github.com/saurabhraghuvanshii/dbshift/internal/routing"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
 	"github.com/saurabhraghuvanshii/dbshift/internal/telemetry"
@@ -92,6 +94,13 @@ func serve(ctx context.Context, log *slog.Logger) error {
 
 	store := metadata.NewStore(pool, box)
 	apiConfig.Log, apiConfig.Store, apiConfig.Stopping = log, store, ctx.Done()
+	client, ports, err := loadGateway(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if client != nil {
+		apiConfig.Routes, apiConfig.Ports = routing.New(log, store, client), ports
+	}
 	apiHandler, err := api.Handler(apiConfig)
 	if err != nil {
 		return fmt.Errorf("api: %w", err)
@@ -103,7 +112,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	mux.Handle("/", apiHandler)
 
 	// The workers stop with the server, whether it is told to or fails.
-	scanner := scan.Scanner{Store: store, Policy: apiConfig.Policy, Agents: apiConfig.Agents, Tools: apiConfig.Tools}
+	scanner := scan.Scanner{Store: store, Policy: apiConfig.Policy, Agents: apiConfig.Agents, Tools: apiConfig.Tools, GatewayHost: apiConfig.GatewayHost}
 	workCtx, stopWork := context.WithCancel(ctx)
 	var working sync.WaitGroup
 	working.Go(func() {
@@ -113,9 +122,36 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		}).Run(workCtx)
 	})
 	working.Go(func() { telemetry.New(telemetry.Config{Log: log, Scanner: scanner}).Run(workCtx) })
+	if apiConfig.Routes != nil {
+		working.Go(func() { apiConfig.Routes.Run(workCtx) })
+	}
 	defer working.Wait()
 	defer stopWork()
 	return httpserver.Run(ctx, addr, mux, log)
+}
+
+// loadGateway returns nil if this install has no gateway.
+func loadGateway(get config.Lookup) (*gateway.Client, gateway.Ports, error) {
+	if get("DBSHIFT_GATEWAY_ADMIN_URL") == "" {
+		return nil, gateway.Ports{}, nil
+	}
+	address, err := config.WebURL(get, "DBSHIFT_GATEWAY_ADMIN_URL")
+	if err != nil {
+		return nil, gateway.Ports{}, err
+	}
+	token, err := config.Required(get, "DBSHIFT_GATEWAY_TOKEN")
+	if err != nil {
+		return nil, gateway.Ports{}, err
+	}
+	text, err := config.Required(get, "DBSHIFT_GATEWAY_PORTS")
+	if err != nil {
+		return nil, gateway.Ports{}, err
+	}
+	ports, err := gateway.ParsePorts(text)
+	if err != nil {
+		return nil, gateway.Ports{}, fmt.Errorf("DBSHIFT_GATEWAY_PORTS: %w", err)
+	}
+	return &gateway.Client{URL: address, Token: token}, ports, nil
 }
 
 func loadAPIConfig(get config.Lookup) (api.Config, error) {
@@ -141,6 +177,7 @@ func loadAPIConfig(get config.Lookup) (api.Config, error) {
 	cfg.Agents = &agent.Client{Policy: cfg.Policy, Files: agent.Files{
 		CA: get("DBSHIFT_AGENT_CA_FILE"), Cert: get("DBSHIFT_AGENT_CLIENT_CERT_FILE"), Key: get("DBSHIFT_AGENT_CLIENT_KEY_FILE"),
 	}}
+	cfg.GatewayHost = get("DBSHIFT_GATEWAY_HOST")
 	cfg.Tools = pgtools.Tools{Policy: cfg.Policy, Dirs: filepath.SplitList(get("DBSHIFT_PG_BIN_DIRS"))}
 	return cfg, nil
 }

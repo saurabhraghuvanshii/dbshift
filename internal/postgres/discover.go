@@ -76,6 +76,8 @@ type Discovery struct {
 	Databases           []Database `json:"databases"`
 	DatabasesTruncated  bool       `json:"databases_truncated"`
 	Findings            []Finding  `json:"findings"`
+	// Certificate is the one the server showed, nil without TLS.
+	Certificate *x509.Certificate `json:"-"`
 }
 
 const maxDatabases = 1000
@@ -206,7 +208,10 @@ func read(ctx context.Context, tx pgx.Tx) (*Discovery, error) {
 		databases, d.DatabasesTruncated = databases[:maxDatabases], true
 	}
 	d.Databases = append(d.Databases, databases...)
-	_, d.TLS = tx.Conn().PgConn().Conn().(*tls.Conn)
+	var secured *tls.Conn
+	if secured, d.TLS = tx.Conn().PgConn().Conn().(*tls.Conn); d.TLS {
+		d.Certificate = secured.ConnectionState().PeerCertificates[0]
+	}
 	d.Findings = findings(d)
 	return d, nil
 }

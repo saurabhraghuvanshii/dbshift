@@ -141,6 +141,9 @@ func (s *Store) ReplaceConnection(ctx context.Context, actor auth.Principal, id 
 		if err := refuseActiveRun(ctx, tx, "$1 IN (m.source_id, m.target_id)", id); err != nil {
 			return err
 		}
+		if err := moveEndpoints(ctx, tx, actor, id, in, found); err != nil {
+			return err
+		}
 		newSecret, err := s.insertSecret(ctx, tx, in.Password)
 		if err != nil {
 			return err

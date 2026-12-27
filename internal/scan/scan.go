@@ -20,6 +20,8 @@ type Scanner struct {
 	Policy destination.Policy
 	Agents *agent.Client
 	Tools  pgtools.Tools
+	// GatewayHost is the name applications use for the gateway, if any.
+	GatewayHost string
 }
 
 // Result is a report and the connections it was made from.
@@ -123,7 +125,7 @@ func (s Scanner) Check(ctx context.Context, plan metadata.Plan) (Result, error) 
 			return Result{}, metadata.ErrWrongPurpose
 		}
 	}
-	judged := preflight.Plan{Strategy: plan.Strategy, Databases: plan.Databases}
+	judged := preflight.Plan{Strategy: plan.Strategy, Databases: plan.Databases, GatewayHost: s.GatewayHost}
 	if plan.Strategy == preflight.Physical {
 		judged.Agent = s.checkAgent(ctx, target)
 	} else {

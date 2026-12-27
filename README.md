@@ -2,7 +2,7 @@
 
 Self-hosted database migration, gateway and reliability laboratory.
 
-**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server or single databases to a new server, also across major versions. It watches WAL, replication slots and lag on every registered server. DBShift cannot cut over or route traffic yet.
+**Status:** early development. You can sign in, manage who has access, register PostgreSQL servers, plan a migration, check whether it can work, practise it with a dry run, and replicate a whole server or single databases to a new server, also across major versions. It watches WAL, replication slots and lag on every registered server. Its gateway gives each database a stable port. DBShift cannot cut over yet.
 
 ## Run it locally
 
@@ -13,7 +13,7 @@ make bootstrap   # completes .env, installs dependencies, starts and migrates th
 make dev         # runs all three services; Ctrl+C stops them
 ```
 
-Open <http://127.0.0.1:3000> and sign in as `admin@lab.invalid`. The password is `DBSHIFT_LAB_USER_PASSWORD` in `.env`. The gateway shows **Attention** because it has no routes yet. That is expected.
+Open <http://127.0.0.1:3000> and sign in as `admin@lab.invalid`. The password is `DBSHIFT_LAB_USER_PASSWORD` in `.env`. The gateway shows **Attention** until you add an endpoint. That is expected.
 
 To have something to connect to, run `make lab-up`. It starts two disposable PostgreSQL servers and prints how to reach them. `make lab-fixtures` adds two example databases to the source: one that can be migrated and one that cannot. `make lab-workload` writes to the source for 30 seconds, and `make lab-check` then looks for lost writes on the target.
 
@@ -26,5 +26,6 @@ To have something to connect to, run `make lab-up`. It starts two disposable Pos
 - [Compatibility checks](docs/compatibility.md): what is checked, and what is not
 - [Migration runs](docs/runs.md): dry runs, physical and logical runs, approvals, interruptions and live events
 - [WAL, lag and alerts](docs/monitoring.md): what is measured, what the alerts mean, and forgotten slots
+- [Gateway](docs/gateway.md): endpoints, epochs, and what to know before applications use it
 - [The target agent](docs/agent.md): what replaces the target's data, and how to install it
 - [Architecture decisions](docs/adr)

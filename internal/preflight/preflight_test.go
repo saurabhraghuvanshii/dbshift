@@ -1,6 +1,7 @@
 package preflight
 
 import (
+	"crypto/x509"
 	"slices"
 	"strings"
 	"testing"
@@ -259,5 +260,21 @@ func TestLogicalPlansNeedPgDump(t *testing.T) {
 	report := Evaluate(Plan{Strategy: Logical, Databases: []string{"app"}}, server("1"), empty("2"))
 	if !slices.Equal(ids(report, Blocker), []string{"schema_tools"}) {
 		t.Errorf("blockers %v", ids(report, Blocker))
+	}
+}
+
+func TestGatewayNameIsLookedForInCertificates(t *testing.T) {
+	with := plan(Physical)
+	with.GatewayHost = "db.example.com"
+	source, target := server("1"), empty("2")
+	source.Certificate = &x509.Certificate{DNSNames: []string{"db.example.com"}}
+	target.Certificate = &x509.Certificate{DNSNames: []string{"target.example.com"}}
+	report := Evaluate(with, source, target)
+	if !slices.Contains(ids(report, Pass), "source_gateway_name") || !slices.Contains(ids(report, Warning), "target_gateway_name") {
+		t.Errorf("%+v", report.Checks)
+	}
+	target.Certificate = nil // reached without TLS
+	if report = Evaluate(with, source, target); !slices.Contains(ids(report, Warning), "target_gateway_name") || report.Verdict != Compatible {
+		t.Errorf("%+v", report.Checks)
 	}
 }

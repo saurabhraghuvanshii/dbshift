@@ -41,6 +41,7 @@ test("every sidebar page opens and unbuilt ones say so", async ({ page }) => {
   const built = [
     "Connections",
     "Migrations",
+    "Gateway",
     "Replication",
     "Audit",
     "Settings",
