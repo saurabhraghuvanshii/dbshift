@@ -27,6 +27,7 @@ import (
 	"github.com/saurabhraghuvanshii/dbshift/internal/pgtools"
 	"github.com/saurabhraghuvanshii/dbshift/internal/scan"
 	"github.com/saurabhraghuvanshii/dbshift/internal/secret"
+	"github.com/saurabhraghuvanshii/dbshift/internal/telemetry"
 	"github.com/saurabhraghuvanshii/dbshift/internal/worker"
 )
 
@@ -111,6 +112,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 			Steps: live.Steps(scanner), Cleanup: live.Cleanup(scanner),
 		}).Run(workCtx)
 	})
+	working.Go(func() { telemetry.New(telemetry.Config{Log: log, Scanner: scanner}).Run(workCtx) })
 	defer working.Wait()
 	defer stopWork()
 	return httpserver.Run(ctx, addr, mux, log)

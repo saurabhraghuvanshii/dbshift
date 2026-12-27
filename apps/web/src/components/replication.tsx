@@ -8,7 +8,12 @@ import {
   replicationState,
   type State,
 } from "@/lib/replication";
-import type { LogicalReplication, Plan, Replication } from "@/lib/types";
+import type {
+  LogicalReplication,
+  Plan,
+  Replication,
+  Sender,
+} from "@/lib/types";
 
 const marks = {
   good: ["✓", "text-good"],
@@ -51,6 +56,15 @@ function Facts({ facts }: { facts: [string, string][] }) {
       ))}
     </dl>
   );
+}
+
+/** Where a delay arises: the first stage with a large number. */
+function stageFacts(sender: Sender | null | undefined): [string, string][] {
+  return [
+    ["Not yet sent", bytes(sender?.sent_behind)],
+    ["Not yet written there", bytes(sender?.write_behind)],
+    ["Not yet flushed to disk there", bytes(sender?.flush_behind)],
+  ];
 }
 
 function slotFacts(
@@ -121,6 +135,7 @@ async function Logical({ id }: { id: string }) {
                   "Not yet confirmed by the target",
                   bytes(source?.confirmed_behind),
                 ],
+                ...stageFacts(source?.sender),
                 ["Source position", source?.position ?? unknown],
                 [
                   "Errors so far",
@@ -153,6 +168,7 @@ async function Physical({ id }: { id: string }) {
   const progress = copyProgress(agent);
   const facts: [string, string][] = target
     ? [
+        ...stageFacts(source?.sender),
         ["Not yet visible on the target", bytes(source?.sender?.replay_behind)],
         [
           "Delay",

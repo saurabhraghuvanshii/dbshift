@@ -213,10 +213,20 @@ export type Run = {
   }[];
 };
 
-type Slot = {
+type RunSlot = {
   active: boolean;
   wal_status: string;
   retained_bytes: number | null;
+};
+
+/** How far a reader of WAL is behind, in bytes, at each stage. */
+export type Sender = {
+  state: string;
+  sent_behind: number | null;
+  write_behind: number | null;
+  flush_behind: number | null;
+  replay_behind: number | null;
+  replay_delay_ms: number | null;
 };
 
 /** One database of a live logical run. What could not be read is null. */
@@ -224,8 +234,8 @@ export type LogicalDatabase = {
   name: string;
   source: {
     position: string;
-    slot: Slot | null;
-    sender: { state: string } | null;
+    slot: RunSlot | null;
+    sender: Sender | null;
     /** WAL that the target has not confirmed yet, in bytes. */
     confirmed_behind: number | null;
   } | null;
@@ -261,16 +271,108 @@ export type Replication = {
   source: {
     timeline: number;
     position: string;
-    slot: Slot | null;
-    sender: {
-      state: string;
-      replay_behind: number | null;
-      replay_delay_ms: number | null;
-    } | null;
+    slot: RunSlot | null;
+    sender: Sender | null;
   } | null;
   source_problem: string;
   target: { timeline: number; replayed: string | null } | null;
   target_problem: string;
   /** Why the two servers do not belong together, or "". */
   problem: string;
+};
+
+export type Slot = {
+  name: string;
+  type: "physical" | "logical";
+  database: string;
+  active: boolean;
+  synced: boolean;
+  wal_status: string;
+  retained_bytes: number | null;
+  /** WAL that may still be written before the slot can be lost. */
+  safe_bytes: number | null;
+  inactive_since: string | null;
+};
+
+export type Reader = Sender & {
+  pid: number;
+  application: string;
+  slot: string;
+  type: "physical" | "logical" | "";
+  sent: string | null;
+  written: string | null;
+  flushed: string | null;
+  replayed: string | null;
+};
+
+/** One measurement of a server. What is not known is null. */
+export type Measured = {
+  server: {
+    in_recovery: boolean;
+    timeline: number;
+    position: string | null;
+    full_view: boolean;
+    wal_dir_bytes: number | null;
+    slot_limit_bytes: number | null;
+    archive: {
+      mode: "off" | "on" | "always";
+      configured: boolean;
+      archived: number;
+      last_archived: string | null;
+      failed: number;
+      last_failed: string | null;
+      waiting: number | null;
+    };
+    slots: Slot[];
+    senders: Reader[];
+  };
+  wal_per_second: number | null;
+  /** By process ID. */
+  replayed_per_second: Record<string, number>;
+  disk_free_bytes: number | null;
+  disk_total_bytes: number | null;
+  agent_problem: string;
+};
+
+export type ServerStatus = {
+  id: string;
+  name: string;
+  purpose: "source" | "target";
+  measured_at: string | null;
+  /** Why the latest attempt failed, or "". */
+  problem: string;
+  measured: Measured | null;
+  limits: { wal_bytes: number; lag_bytes: number };
+};
+
+export type AlertRecord = {
+  id: number;
+  connection_id: string;
+  connection_name: string;
+  kind: string;
+  subject: string;
+  severity: "warning" | "critical";
+  message: string;
+  opened_at: string;
+  resolved_at: string | null;
+};
+
+export type Sample = {
+  at: string;
+  kept_bytes: number | null;
+  behind_bytes: number | null;
+  wal_dir_bytes: number | null;
+  wal_per_second: number | null;
+};
+
+export type ServerDetail = ServerStatus & {
+  /** The migration that made a slot, by slot name. */
+  slot_owners: Record<
+    string,
+    { migration_id: string; migration_name: string; active: boolean }
+  >;
+  interval_seconds: number;
+  samples: Sample[];
+  alerts: AlertRecord[];
+  resolved: AlertRecord[];
 };

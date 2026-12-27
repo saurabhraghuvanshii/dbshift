@@ -11,6 +11,22 @@ const lab = {
   ca_cert: readFileSync(`${setting("DBSHIFT_LAB_TLS_DIR")}/ca.crt`, "utf8"),
 };
 
+/** Runs SQL on the lab source as its superuser. */
+function onSource(database: string, sql: string) {
+  const [host, port] = setting("DBSHIFT_TEST_SOURCE").split(":");
+  execFileSync(
+    "psql",
+    [
+      "--no-psqlrc",
+      "--quiet",
+      "--output=/dev/null",
+      `--command=${sql}`,
+      `host=${host} port=${port} user=postgres dbname=${database} sslmode=require`,
+    ],
+    { env: { ...process.env, PGPASSWORD: lab.password } },
+  );
+}
+
 /** Fills in the dialog that is open. */
 async function confirm(page: Page, reason: string, button: string) {
   const dialog = page.getByRole("dialog");
@@ -200,6 +216,22 @@ test("a live migration replicates until it is aborted", async ({ page }) => {
     "Streaming",
   );
 
+  // A slot that nobody reads, which the last test looks for.
+  onSource(
+    "postgres",
+    "SELECT pg_create_physical_replication_slot('forgotten', true)",
+  );
+
+  // The source's page tells what it keeps from what the target lacks.
+  await page.getByRole("link", { name: "lab source" }).click();
+  await expect(
+    page.getByRole("row", { name: /^dbshift_/ }).first(),
+  ).toContainText("Whole server, in progress", { timeout: 30_000 });
+  await expect(
+    page.getByRole("table", { name: "Readers" }).getByRole("row").nth(1),
+  ).toContainText("streaming");
+  await expect(page.getByRole("img", { name: /^Lag:/ })).toBeVisible();
+
   await page.getByRole("link", { name: "Whole server" }).click();
   await page.getByRole("button", { name: "Abort" }).click();
   await expect(page.getByRole("dialog")).toContainText("original data back");
@@ -244,16 +276,9 @@ test("a live logical migration copies one database", async ({ page }) => {
   await page.getByRole("link", { name: "One database" }).click();
 
   // The console says so when the schema changes, and the run stops.
-  const source = setting("DBSHIFT_TEST_SOURCE").split(":");
-  execFileSync(
-    "psql",
-    [
-      "--no-psqlrc",
-      "--quiet",
-      "--command=CREATE TABLE public.added_later (id int PRIMARY KEY)",
-      `host=${source[0]} port=${source[1]} user=postgres dbname=fixture_ready sslmode=require`,
-    ],
-    { env: { ...process.env, PGPASSWORD: lab.password } },
+  onSource(
+    "fixture_ready",
+    "CREATE TABLE public.added_later (id int PRIMARY KEY)",
   );
   await expect(run).toContainText("Needs intervention", { timeout: 40_000 });
   await expect(page.getByText(/added_later/).first()).toBeVisible();
@@ -262,4 +287,41 @@ test("a live logical migration copies one database", async ({ page }) => {
   await expect(page.getByRole("dialog")).toContainText("drops the databases");
   await confirm(page, "Only a test", "Abort run");
   await expect(run).toContainText("Aborted", { timeout: 60_000 });
+});
+
+test("a forgotten slot raises an alert and stays", async ({ page }) => {
+  test.setTimeout(150_000);
+  await signIn(page, "admin");
+  const alerts = page
+    .getByRole("banner")
+    .getByRole("link", { name: /warning/ });
+  await expect(alerts).toBeVisible({ timeout: 100_000 });
+  await alerts.click();
+  await expect(
+    page.getByRole("list", { name: "Alerts" }).getByText(/slot forgotten/),
+  ).toContainText("never deletes");
+  await page
+    .getByRole("table", { name: "Servers" })
+    .getByRole("link", { name: "lab source" })
+    .click();
+  const slot = page.getByRole("row", { name: /^forgotten/ });
+  await expect(slot).toContainText("Not in use");
+  await expect(slot).toContainText("No migration DBShift knows");
+  if (process.env.DBSHIFT_SCREENSHOTS)
+    await page.screenshot({
+      path: `${process.env.DBSHIFT_SCREENSHOTS}/server.png`,
+      fullPage: true,
+    });
+
+  await page.getByRole("button", { name: "Change limits" }).click();
+  await page.getByLabel("Lag of a reader (MiB)").fill("64");
+  await confirm(page, "Small lab", "Save limits");
+  await expect(page.getByText("64.0 MiB of lag")).toBeVisible();
+
+  onSource("postgres", "SELECT pg_drop_replication_slot('forgotten')");
+  await expect(
+    page
+      .getByRole("list", { name: "Resolved alerts" })
+      .getByText(/slot forgotten/),
+  ).toBeVisible({ timeout: 45_000 });
 });

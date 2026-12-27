@@ -7,6 +7,7 @@ People sign in through your OpenID Connect provider. DBShift decides what they m
 |                                           | Viewer | Operator | Approver | Admin |
 | ----------------------------------------- | ------ | -------- | -------- | ----- |
 | See connections                           | ✓      | ✓        | ✓        | ✓     |
+| See measurements and alerts               | ✓      | ✓        | ✓        | ✓     |
 | Add, change, check and delete connections |        | ✓        |          | ✓     |
 | See migration plans and reports           | ✓      | ✓        | ✓        | ✓     |
 | Create, check and delete migration plans  |        | ✓        |          | ✓     |
@@ -57,6 +58,10 @@ DBShift checks the address it is about to connect to, after DNS. Link-local addr
 - Back up `DBSHIFT_SECRET_KEY` separately from the database. Without it, saved passwords are lost.
 - TLS always verifies the certificate and host name. Unencrypted connections are possible only to the machine DBShift runs on.
 - Give DBShift a role with `LOGIN` and `REPLICATION`, not a superuser. [Compatibility checks](compatibility.md) lists what else it needs.
+
+## Continuous measurements
+
+DBShift signs in to every registered server about every 15 seconds and reads its WAL state in a read-only transaction. If you change a role's password on the server, also change it in DBShift, or delete the connection: it keeps trying, down to every 2 minutes. To stop the measurements of a server, delete its connection.
 
 ## The target agent
 

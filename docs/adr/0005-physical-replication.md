@@ -22,7 +22,7 @@ Status: proposed, awaiting owner review of Phase 05. Date: 2026-12-25.
 
 **The API refuses cutover approvals for live runs** until fencing and promotion exist (Phase 12).
 
-**Measurements are taken on request and not stored.** At most one every two seconds per run, however many people watch. History belongs to Phase 16.
+**Measurements are taken on request and not stored.** At most one every two seconds per run, however many people watch. History belongs to Phase 16. (Changed by [ADR 0007](0007-wal-and-lag-observability.md): a day of history is kept.)
 
 **The lost-write checker compares content, not counts.** Each write inserts a row and changes a balance in one transaction, so it also notices lost updates, altered rows and rejected writes that exist anyway.
 

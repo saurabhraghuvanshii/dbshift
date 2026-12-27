@@ -221,6 +221,8 @@ func (a *Agent) status(ctx context.Context) (Status, error) {
 		return s, err
 	}
 	s.FreeBytes = int64(disk.Bavail) * int64(disk.Bsize)
+	// Without what only root may use, so that both numbers fit together.
+	s.DiskBytes = int64(disk.Blocks-disk.Bfree+disk.Bavail) * int64(disk.Bsize)
 	if a.state.Phase == Swapping || a.state.Phase == Discarding {
 		// The data directory may be missing for a moment.
 		return s, nil

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { AutoRefresh } from "@/components/auto-refresh";
@@ -5,9 +6,11 @@ import { Sidebar } from "@/components/sidebar";
 import { SignOut } from "@/components/sign-out";
 import { Status } from "@/components/status";
 import { PageHeader, Panel } from "@/components/ui";
-import { currentUser } from "@/lib/api";
+import { currentUser, load } from "@/lib/api";
 import { currentHealth } from "@/lib/current-health";
 import { worstState } from "@/lib/health";
+import { alertSummary } from "@/lib/servers";
+import type { AlertRecord } from "@/lib/types";
 
 export default async function ConsoleLayout({
   children,
@@ -20,6 +23,11 @@ export default async function ConsoleLayout({
   ]);
   if (user.state === "signed-out") redirect("/sign-in");
   const me = user.state === "ok" ? user.data : undefined;
+  const alerts = me?.permissions.includes("connections:read")
+    ? await load<{ alerts: AlertRecord[] }>("/v1/alerts")
+    : undefined;
+  const summary =
+    alerts?.state === "ok" ? alertSummary(alerts.data.alerts) : "";
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
@@ -36,6 +44,11 @@ export default async function ConsoleLayout({
           <span className="flex gap-3">
             Services
             <Status state={worstState(components)} />
+            {summary && (
+              <Link href="/replication" className="text-warn underline">
+                ! {summary}
+              </Link>
+            )}
           </span>
           {me && (
             <span className="flex flex-wrap gap-3">

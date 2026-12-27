@@ -28,6 +28,7 @@ type Status struct {
 	SystemIdentifier string `json:"system_identifier"`
 	Running          bool   `json:"running"`
 	FreeBytes        int64  `json:"free_bytes"`
+	DiskBytes        int64  `json:"disk_bytes"`
 	// Problem is set if the data directory cannot be replaced.
 	Problem string `json:"problem"`
 

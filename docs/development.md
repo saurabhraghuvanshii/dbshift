@@ -18,7 +18,8 @@
 | `internal/physical`, `internal/logical`                     | Steps of live runs, and their measurements                 |
 | `internal/live`                                             | Lists every kind of run for the worker                     |
 | `internal/pgtools`                                          | Runs `pg_dump`, `pg_restore` and `psql`                    |
-| `internal/monitor`                                          | Limits how often servers are measured                      |
+| `internal/monitor`                                          | Limits how often a run's page measures its servers         |
+| `internal/telemetry`                                        | Measures every server, keeps history, raises alerts        |
 | `internal/destination`, `internal/secret`                   | Destination allowlist; encryption of stored passwords      |
 | `internal/health`, `internal/httpserver`, `internal/config` | Shared service code                                        |
 | `apps/web`                                                  | Next.js console                                            |
@@ -86,7 +87,7 @@ Add the next `NNNN_name.sql` file in `internal/metadata/migrations`, then run `m
 | `make build test-e2e`   | Browser tests against the production build                        |
 | `make ci`               | Everything, plus formatting, lint, types and vulnerability checks |
 
-Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 18080 and 18081. The integration tests run in six parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
+Integration and browser tests create their own containers and remove them afterwards. They never use development data. They use ports 13000, 13001, 15441 to 15443, 15556, 18080 and 18081. The integration tests run in seven parts at once, each with its own servers and ports 100 apart, so run only one test command at a time. They need about 3 GB of free memory, and `psql`, `pg_dump` and `pg_restore` 18, and also start PostgreSQL 15, 16, 17 and 19. To run some of them, use `scripts/test-integration.sh 'TestLogical'`.
 
 ## Troubleshooting
 

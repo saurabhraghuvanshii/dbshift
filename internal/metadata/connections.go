@@ -153,6 +153,9 @@ func (s *Store) ReplaceConnection(ctx context.Context, actor auth.Principal, id 
 			in.TLSMode, in.CACert, newSecret, found, in.AgentAddress, in.ReplicationAddress); err != nil {
 			return err
 		}
+		if err := measureAgain(ctx, tx, id); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, "DELETE FROM dbshift.secrets WHERE id = $1", oldSecret)
 		return err
 	}))

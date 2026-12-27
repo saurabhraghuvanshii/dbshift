@@ -17,7 +17,9 @@ export function Sidebar() {
       <nav aria-label="Main">
         <ul className="flex gap-1 overflow-x-auto p-1 md:mt-3 md:flex-col">
           {links.map(({ href, title }) => {
-            const active = pathname === href;
+            const active =
+              pathname === href ||
+              (href !== "/" && pathname.startsWith(`${href}/`));
             return (
               <li key={href}>
                 <Link

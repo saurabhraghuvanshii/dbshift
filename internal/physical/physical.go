@@ -37,6 +37,7 @@ func SlotName(runID string) string { return "dbshift_" + strings.ReplaceAll(runI
 type pair struct {
 	source, target metadata.Connection
 	sourceParams   postgres.Params
+	targetParams   postgres.Params
 	// standbyParams reach the target once it is a copy. Its roles and
 	// passwords are then the source's.
 	standbyParams postgres.Params
@@ -59,6 +60,7 @@ func load(ctx context.Context, s scan.Scanner, migrationID, runID string) (pair,
 		return p, err
 	}
 	target, err := s.Store.ConnectionParams(ctx, plan.TargetID)
+	p.targetParams = target
 	p.standbyParams = p.sourceParams
 	p.standbyParams.Host, p.standbyParams.Port = target.Host, target.Port
 	p.standbyParams.TLSMode, p.standbyParams.CACert = target.TLSMode, target.CACert

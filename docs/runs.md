@@ -32,7 +32,7 @@ After the `bootstrap` approval, DBShift checks both servers again and creates a 
 The **Replication** panel shows two different things:
 
 - **Not yet visible on the target** is how far the target is behind.
-- **WAL kept on the source** is disk space the source uses because of the slot. It grows while the target is away. Set `max_slot_wal_keep_size` on the source to limit it; if the limit is exceeded, the run has to start again.
+- **WAL kept on the source** is disk space the source uses because of the slot. It grows while the target is away. DBShift [raises an alert](monitoring.md) when it gets too much. Set `max_slot_wal_keep_size` on the source to limit it; if the limit is exceeded, the run has to start again.
 
 DBShift stops comparing positions when the servers do not belong together: a different system identifier, another timeline, or a target that accepts writes.
 

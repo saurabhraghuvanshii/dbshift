@@ -8,7 +8,14 @@ import {
 } from "./replication";
 import type { LogicalDatabase, Replication } from "./types";
 
-const sender = { state: "streaming", replay_behind: 0, replay_delay_ms: null };
+const sender = {
+  state: "streaming",
+  sent_behind: 0,
+  write_behind: 0,
+  flush_behind: 0,
+  replay_behind: 0,
+  replay_delay_ms: null,
+};
 const healthy: Replication = {
   measured_at: "2026-12-25T00:00:00Z",
   agent: { phase: "standby", error: "", copied_bytes: 0, total_bytes: 0 },
@@ -54,7 +61,7 @@ const database: LogicalDatabase = {
   source: {
     position: "0/3000000",
     slot: { active: true, wal_status: "reserved", retained_bytes: 10 },
-    sender: { state: "streaming" },
+    sender,
     confirmed_behind: 0,
   },
   source_problem: "",

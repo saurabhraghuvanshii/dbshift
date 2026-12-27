@@ -55,14 +55,9 @@ func Measure(ctx context.Context, s scan.Scanner, migrationID, runID string) (Me
 	wg.Wait()
 	// Until the copy is in place, the source's password must not be sent to
 	// the target. If the agent cannot say, the run's own record decides.
-	inPlace := m.Agent != nil && m.Agent.RunID == runID && m.Agent.Phase == agent.Standby
-	if m.Agent == nil {
-		if inPlace, err = s.Store.StepBegun(ctx, runID, workflow.Syncing); err != nil {
-			return m, err
-		}
-	}
-	if !inPlace {
-		return m, nil
+	inPlace, err := inPlace(ctx, s, runID, m.Agent)
+	if err != nil || !inPlace {
+		return m, err
 	}
 	target, _, err := postgres.ReadTarget(ctx, s.Policy, p.standbyParams, "0/0")
 	if err != nil {
@@ -77,6 +72,40 @@ func Measure(ctx context.Context, s scan.Scanner, migrationID, runID string) (Me
 		}
 	}
 	return m, nil
+}
+
+func inPlace(ctx context.Context, s scan.Scanner, runID string, status *agent.Status) (bool, error) {
+	if status == nil {
+		return s.Store.StepBegun(ctx, runID, workflow.Syncing)
+	}
+	return status.RunID == runID && status.Phase == agent.Standby, nil
+}
+
+// TargetParams returns how to reach the target of a run that may be replacing
+// it: with its own login before the copy is in place, and with the source's
+// after. there is false while it may be neither. status is nil if the agent
+// did not answer.
+func TargetParams(ctx context.Context, s scan.Scanner, migrationID, runID string, status *agent.Status) (params postgres.Params, there bool, err error) {
+	p, err := load(ctx, s, migrationID, runID)
+	if err != nil {
+		return params, false, err
+	}
+	copied, err := inPlace(ctx, s, runID, status)
+	if err != nil {
+		return params, false, err
+	}
+	if copied {
+		return p.standbyParams, true, nil
+	}
+	if status == nil {
+		begun, err := s.Store.StepBegun(ctx, runID, workflow.Bootstrap)
+		if err != nil || begun {
+			return params, false, err
+		}
+	} else if status.Phase == agent.Swapping || status.Phase == agent.Discarding || status.Phase == agent.Standby {
+		return params, false, nil
+	}
+	return p.targetParams, true, nil
 }
 
 func say(err error) string {

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import {
   Cell,
   NotLoaded,
@@ -65,7 +66,10 @@ export default async function ConnectionPage({
       </PageHeader>
       <p className="text-secondary mt-1 text-xs">
         Last checked {formatTime(connection.discovered_at)}. These facts may
-        have changed since.
+        have changed since.{" "}
+        <Link href={`/replication/${connection.id}`} className="underline">
+          See WAL, slots and lag
+        </Link>
       </p>
 
       <Section title="Findings">
